@@ -333,6 +333,7 @@ export interface HudSnapshot {
   penaltyTakeoverAvailable: boolean;
   penaltyTakeoverActive: boolean;
   penaltyDefensePhase: 'reporting' | 'seated' | 'handoff' | 'pack' | null;
+  jammerReturnNotice: boolean;
   boxedJammerTimeLeft: number;
   boxedJammerSeated: boolean;
 }

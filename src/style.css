@@ -456,8 +456,46 @@ body {
   font-weight: 500;
 }
 
+.jammer-return {
+  max-width: 100%;
+  padding: 12px 20px 14px;
+  border: 2px solid #facc15;
+  border-radius: 14px;
+  background: linear-gradient(115deg, #3f2a08, #081727 70%);
+  box-shadow: var(--glass-shadow-lg);
+  text-align: center;
+  font-size: clamp(14px, 1.3vw, 18px);
+  font-weight: 700;
+}
+
+.jammer-return strong {
+  display: block;
+  color: #fde047;
+  font-size: clamp(22px, 2.2vw, 36px);
+  font-weight: 900;
+  text-transform: uppercase;
+  line-height: 1.1;
+}
+
+.jammer-return kbd {
+  display: inline-block;
+  margin: 8px 0 6px;
+  min-width: 1.6em;
+  border-radius: 5px;
+  background: #fef08a;
+  color: #101827;
+  font: 900 1.1em/1.6 var(--font-mono);
+}
+
+.jammer-return span {
+  color: #fef3c7;
+  font-size: 0.84em;
+  font-weight: 500;
+}
+
 @media (prefers-reduced-motion: no-preference) {
-  .defense-handoff {
+  .defense-handoff,
+  .jammer-return {
     animation: toast-in 0.18s ease-out;
   }
 }

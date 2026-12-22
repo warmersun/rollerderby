@@ -99,6 +99,7 @@ export class RollerDerbyGame {
   private disposed = false;
   private lastCameraPreset: CameraPreset = 'chase';
   private penaltyBoxTakeoverJammerId: string | null = null;
+  private jammerReturnNoticeTimer = 0;
   private readonly passiveFoulCooldowns = new Map<string, number>();
 
   private readonly onResize: () => void;
@@ -470,6 +471,7 @@ export class RollerDerbyGame {
   private handleResetBout(): void {
     this.sound.unlock();
     this.returnFromPenaltyBoxTakeover('jam_end', false);
+    this.jammerReturnNoticeTimer = 0;
     this.engine.resetBout();
     this.roster = generateBoutRoster(this.userJammerName, this.userJammerNumber);
     this.applyControlModeToRoster(this.controlMode);
@@ -884,6 +886,7 @@ export class RollerDerbyGame {
     // Update trick & combo banners
     this.activeTrickTimer = Math.max(0, this.activeTrickTimer - dt);
     if (this.activeTrickTimer <= 0) this.activeTrickLabel = null;
+    this.jammerReturnNoticeTimer = Math.max(0, this.jammerReturnNoticeTimer - dt);
     this.comboTimer = Math.max(0, this.comboTimer - dt);
     if (this.comboTimer <= 0) this.comboCount = 0;
 
@@ -1285,6 +1288,12 @@ export class RollerDerbyGame {
         }
         break;
       case 'box_release': {
+        const releasedUserJammer =
+          ev.skater?.identity.role === 'jammer' &&
+          (ev.skater.identity.isUser || ev.skater.id === this.penaltyBoxTakeoverJammerId);
+        if (releasedUserJammer) {
+          this.jammerReturnNoticeTimer = 4.0;
+        }
         const backOnOffense = this.controlMode === 'offense' && ev.skater?.identity.isUser && ev.skater.identity.role === 'jammer';
         if (backOnOffense) {
           this.hud.pushToast('Back on offense — WASD to skate!', 'lead');
@@ -1318,6 +1327,7 @@ export class RollerDerbyGame {
 
   private finishJamUI(): void {
     this.returnFromPenaltyBoxTakeover('jam_end', false);
+    this.jammerReturnNoticeTimer = 0;
     this.ai.cancelCoachSpeech();
     this.engine.save(this.roster, this.userJammerName, this.userJammerNumber);
     if (this.engine.mode === 'bout_over') {
@@ -1472,6 +1482,7 @@ export class RollerDerbyGame {
       penaltyTakeoverAvailable,
       penaltyTakeoverActive,
       penaltyDefensePhase,
+      jammerReturnNotice: this.engine.mode === 'playing' && this.jammerReturnNoticeTimer > 0,
       boxedJammerTimeLeft,
       boxedJammerSeated,
     };

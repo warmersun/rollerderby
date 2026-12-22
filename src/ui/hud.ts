@@ -260,6 +260,7 @@ export class HudController {
   private readonly sbBoutClockEl: HTMLDivElement;
   private readonly statusPillsEl: HTMLDivElement;
   private readonly defenseHandoffEl: HTMLDivElement;
+  private readonly jammerReturnEl: HTMLDivElement;
 
   // Telemetry refs
   private readonly telNumberEl: HTMLSpanElement;
@@ -405,6 +406,11 @@ export class HudController {
         <div>Choose a formation with ${FORMATIONS.map((f) => `<kbd>${f.num}</kbd>`).join(' ')}</div>
         <span>The pivot skates automatically. You’ll skate again on release.</span>
       </div>
+      <div class="jammer-return hidden" role="status">
+        <strong>You're back on offense</strong>
+        <div>Skate with <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd></div>
+        <span>Sprint with Shift. Jump with Space. The jammer is back on the track.</span>
+      </div>
     `;
     this.hudLayerEl.appendChild(sbWrap);
 
@@ -424,6 +430,7 @@ export class HudController {
     this.sbBoutClockEl = sbWrap.querySelector('[data-sb="bout-clock"]') as HTMLDivElement;
     this.statusPillsEl = sbWrap.querySelector('[data-sb="pills"]') as HTMLDivElement;
     this.defenseHandoffEl = sbWrap.querySelector('.defense-handoff') as HTMLDivElement;
+    this.jammerReturnEl = sbWrap.querySelector('.jammer-return') as HTMLDivElement;
 
     // Top-left Jammer Telemetry
     const leftCol = document.createElement('div');
@@ -1354,7 +1361,9 @@ export class HudController {
     const phase = snapshot.penaltyDefensePhase;
     const formationsOnly = phase !== null;
     const showHandoff = phase === 'seated' || phase === 'handoff';
+    const showJammerReturn = snapshot.mode === 'playing' && snapshot.jammerReturnNotice && !showHandoff;
     this.defenseHandoffEl.classList.toggle('hidden', !showHandoff);
+    this.jammerReturnEl.classList.toggle('hidden', !showJammerReturn);
     this.hudLayerEl.classList.toggle('formations-only', formationsOnly);
     if (snapshot.penaltyTakeoverActive) {
       const boxStatus = snapshot.boxedJammerSeated
@@ -1556,7 +1565,11 @@ export class HudController {
     }
 
     // Bench Coach Shoutout Banner
-    this.updateCoachCallout(snapshot.coachEnabled, snapshot.mode, showHandoff ? null : snapshot.coachShoutout);
+    this.updateCoachCallout(
+      snapshot.coachEnabled,
+      snapshot.mode,
+      showHandoff || showJammerReturn ? null : snapshot.coachShoutout,
+    );
 
     // Trick banner
     if (user.trickName && user.trickTimer > 0) {
@@ -1576,7 +1589,7 @@ export class HudController {
           ? { key: 'F', label: 'Star Pass to Pivot', tone: 'trick' as ToastTone, active: true }
           : null);
 
-    if (activePrompt && snapshot.mode === 'playing' && !showHandoff) {
+    if (activePrompt && snapshot.mode === 'playing' && !showHandoff && !showJammerReturn) {
       const isTakeover = activePrompt.key === 'B';
       this.actionPromptEl.className = `action-prompt tone-${activePrompt.tone}${isTakeover ? ' clickable' : ''}`;
       if (isTakeover) {

@@ -104,6 +104,8 @@ export class RollerDerbyGame {
   private readonly onResize: () => void;
   private readonly onFirstGesture: () => void;
   private readonly onKeyDown: (e: KeyboardEvent) => void;
+  private readonly onMouseDown: (e: MouseEvent) => void;
+  private readonly onContextMenu: (e: MouseEvent) => void;
 
   constructor(container: HTMLElement, hudRoot: HTMLElement) {
     this.container = container;
@@ -220,6 +222,16 @@ export class RollerDerbyGame {
       }
     };
     window.addEventListener('keydown', this.onKeyDown);
+
+    // Act on press, not on the platform-dependent context menu event.
+    this.onMouseDown = (e) => {
+      if (e.button === 2 && this.engine.mode === 'playing') this.player.queueAction('juke');
+    };
+    this.onContextMenu = (e) => {
+      if (this.engine.mode === 'playing') e.preventDefault();
+    };
+    this.renderer.domElement.addEventListener('mousedown', this.onMouseDown);
+    this.renderer.domElement.addEventListener('contextmenu', this.onContextMenu);
 
     this.lastCameraPreset = this.cameraRig.getPreset();
     this.arena.setJumbotronVisible(this.lastCameraPreset !== 'overhead');
@@ -1611,6 +1623,8 @@ export class RollerDerbyGame {
     window.removeEventListener('pointerdown', this.onFirstGesture);
     window.removeEventListener('keydown', this.onFirstGesture);
     window.removeEventListener('keydown', this.onKeyDown);
+    this.renderer.domElement.removeEventListener('mousedown', this.onMouseDown);
+    this.renderer.domElement.removeEventListener('contextmenu', this.onContextMenu);
 
     this.ai.dispose();
     this.player.dispose();

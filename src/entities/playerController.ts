@@ -376,8 +376,8 @@ export class PlayerController {
           case 'Space':
             this.jumpBufferTimer = JUMP_BUFFER_TIME;
             break;
-          case 'KeyZ':
-            this.jukeQueued = true;
+          case 'KeyV':
+            if (!e.ctrlKey && !e.metaKey && !e.altKey) this.queueAction('juke');
             break;
           case 'KeyQ':
             this.spinQueued = true;
@@ -777,7 +777,7 @@ export class PlayerController {
       this.coyoteTimer = Math.max(0, this.coyoteTimer - safeDt);
     }
 
-    // Z: Slice Juke / Dodge
+    // V or right-click: Slice Juke / Dodge
     if (this.jukeQueued) {
       this.jukeQueued = false;
       if (user.cooldowns.juke <= 0 && user.stumbleTimer <= 0 && user.stamina >= 12) {

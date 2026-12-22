@@ -51,7 +51,7 @@ const CONTROLS_LIST: ReadonlyArray<{ key: string; desc: string }> = [
   { key: 'WASD', desc: 'Skate & steer' },
   { key: 'SHIFT', desc: 'Sprint (stamina)' },
   { key: 'SPACE', desc: 'Jump / Apex Jump' },
-  { key: 'Z', desc: 'Juke / Dodge' },
+  { key: 'V or Right-click', desc: 'Juke / Dodge' },
   { key: 'E', desc: 'Hip / Shoulder Hit' },
   { key: 'Q', desc: 'Spin / Mohawk' },
   { key: '1–4', desc: 'Wall / Tripod / Bridge / Sweep' },
@@ -471,7 +471,7 @@ export class HudController {
           </div>
         </div>
         <div class="trick-chips">
-          <div class="trick-chip ready" data-trick="juke"><div class="cd-overlay"></div><span class="trick-chip-key">Z</span><span class="trick-chip-label">Juke</span></div>
+          <div class="trick-chip ready" data-trick="juke" title="V or right-click to juke"><div class="cd-overlay"></div><span class="trick-chip-key">V</span><span class="trick-chip-label">Juke</span></div>
           <div class="trick-chip ready" data-trick="block"><div class="cd-overlay"></div><span class="trick-chip-key">E</span><span class="trick-chip-label">Hit</span></div>
           <div class="trick-chip ready" data-trick="spin"><div class="cd-overlay"></div><span class="trick-chip-key">Q</span><span class="trick-chip-label">Spin</span></div>
           <div class="trick-chip ready" data-trick="jump"><div class="cd-overlay"></div><span class="trick-chip-key">SPC</span><span class="trick-chip-label">Apex Jump</span></div>

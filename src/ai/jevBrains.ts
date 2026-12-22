@@ -1053,12 +1053,12 @@ export function decideCoachFromJev(
   switch (trick) {
     case 'slice_juke':
       return {
-        keyHint: 'Z',
+        keyHint: 'V',
         shout: `JUKE ${laneWord}!`,
         detail: laneTip,
-        speech: `Juke ${laneWord.toLowerCase()}! Press Z!`,
+        speech: `Juke ${laneWord.toLowerCase()}! Press V!`,
         urgency: 'high',
-        label: `Z · Juke ${laneWord}`,
+        label: `V · Juke ${laneWord}`,
       };
     case 'mohawk_spin':
       return {

@@ -1944,6 +1944,52 @@ body {
   color: #cffafe;
 }
 
+.replay-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 22px;
+  transform: translateX(-50%);
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: min(520px, calc(100vw - 32px));
+  padding: 10px 14px;
+  border-radius: 14px;
+  border: 1px solid rgba(250, 204, 21, 0.45);
+  background: rgba(9, 15, 26, 0.88);
+  box-shadow: var(--glass-shadow-lg);
+  pointer-events: auto;
+}
+
+.replay-bar.hidden {
+  display: none;
+}
+
+.replay-label {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #fde047;
+  white-space: nowrap;
+}
+
+.replay-track {
+  flex: 1;
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.replay-fill {
+  width: 100%;
+  height: 100%;
+  transform-origin: left center;
+  transform: scaleX(0);
+  background: linear-gradient(90deg, #facc15, #f97316);
+}
+
 /* Action buttons */
 .overlay-actions {
   display: flex;

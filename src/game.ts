@@ -24,6 +24,7 @@ import {
   worldToTrackCoords,
   wrapS,
 } from './track/geometry';
+import { JamReplayRecorder } from './replay/jamReplay';
 import { HudController, type BoutOverStats } from './ui/hud';
 import { buildArena, type ArenaHandle } from './world/arena';
 import type {
@@ -104,6 +105,12 @@ export class RollerDerbyGame {
   private lastCameraPreset: CameraPreset = 'chase';
   private penaltyBoxTakeoverJammerId: string | null = null;
   private jammerReturnNoticeTimer = 0;
+  private readonly jamReplay = new JamReplayRecorder();
+  private replayActive = false;
+  private replayTime = 0;
+  private replayCameraPreset: CameraPreset = 'chase';
+  private replayPeriod = 1;
+  private replayJamNumber = 1;
   private readonly passiveFoulCooldowns = new Map<string, number>();
 
   private readonly onResize: () => void;
@@ -189,6 +196,8 @@ export class RollerDerbyGame {
       onTogglePenaltyTakeover: () => this.togglePenaltyBoxDefenseTakeover(),
       onSelectFormation: (formation) => this.handleSelectFormationFromUi(formation),
       onSelectAssist: (assist) => this.handleAssistCall(assist),
+      onRewatchJam: () => this.startJamReplay(),
+      onExitReplay: () => this.stopJamReplay(),
       onSelectControlMode: (mode) => this.setControlMode(mode),
     });
     this.hud.setRoster(this.roster);
@@ -219,6 +228,11 @@ export class RollerDerbyGame {
         target &&
         (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
       ) {
+        return;
+      }
+      if (this.replayActive && (e.code === 'Escape' || e.code === 'Space') && !e.repeat) {
+        e.preventDefault();
+        this.stopJamReplay();
         return;
       }
       if (e.code === 'KeyT' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -461,6 +475,7 @@ export class RollerDerbyGame {
 
   private handleNextJam(): void {
     this.sound.unlock();
+    this.stopJamReplay(false);
     this.returnFromPenaltyBoxTakeover('jam_end', false);
     this.engine.advanceToNextJam();
     this.player.clearInputs();
@@ -476,6 +491,8 @@ export class RollerDerbyGame {
 
   private handleResetBout(): void {
     this.sound.unlock();
+    this.stopJamReplay(false);
+    this.jamReplay.clear();
     this.returnFromPenaltyBoxTakeover('jam_end', false);
     this.jammerReturnNoticeTimer = 0;
     this.engine.resetBout();
@@ -837,6 +854,7 @@ export class RollerDerbyGame {
   }
 
   private handleSelectFormationFromUi(formation: FormationId): void {
+    if (this.replayActive) return;
     if (this.engine.mode === 'playing' && this.controlMode === 'offense' && !this.formationOnlyDefense()) {
       return;
     }
@@ -942,7 +960,9 @@ export class RollerDerbyGame {
 
     const user = this.getUserSkater();
 
-    if (this.engine.mode === 'title') {
+    if (this.replayActive) {
+      this.updateJamReplay(dt);
+    } else if (this.engine.mode === 'title') {
       this.sound.setSkateSpeed(0);
       this.cameraRig.updateTitleOrbit(dt);
       // Idle skater sway & subtle arena atmosphere
@@ -965,6 +985,7 @@ export class RollerDerbyGame {
 
       if (this.engine.preJamCountdown <= 0) {
         this.engine.startJamNow();
+        this.beginJamRecording();
         this.sound.play('whistle_start', 1.1);
         this.cameraRig.addShake(0.32);
         this.arena.triggerCrowdCheer(0.65);
@@ -1170,6 +1191,7 @@ export class RollerDerbyGame {
 
       // Step WFTDA rules, Lead Jammer, Scoring Passes & clocks
       const ruleEvents = this.engine.step(dt, this.skaters);
+      this.captureJamReplayFrame(dt);
       for (const ev of ruleEvents) {
         this.handleRuleEvent(ev);
       }
@@ -1212,20 +1234,21 @@ export class RollerDerbyGame {
     this.particles.update(dt);
 
     // Update live 3D arena jumbotron & cheering spectators
+    const replaySample = this.replayActive ? this.jamReplay.sample(this.replayTime) : null;
     const jumbotron: JumbotronState = {
       homeName: this.roster.home.shortName,
       awayName: this.roster.away.shortName,
       homeColor: this.roster.home.palette.primary,
       awayColor: this.roster.away.palette.primary,
-      homeScore: this.engine.homeScore,
-      awayScore: this.engine.awayScore,
-      period: this.engine.period,
-      jamNumber: this.engine.jamNumber,
-      jamClock: this.engine.jamClock,
+      homeScore: replaySample?.homeScore ?? this.engine.homeScore,
+      awayScore: replaySample?.awayScore ?? this.engine.awayScore,
+      period: this.replayActive ? this.replayPeriod : this.engine.period,
+      jamNumber: this.replayActive ? this.replayJamNumber : this.engine.jamNumber,
+      jamClock: replaySample?.jamClock ?? this.engine.jamClock,
       boutClock: this.engine.boutClock,
-      leadTeam: this.engine.leadTeam,
-      powerJamTeam: this.engine.powerJamTeam,
-      mode: this.engine.mode,
+      leadTeam: replaySample?.leadTeam ?? this.engine.leadTeam,
+      powerJamTeam: replaySample?.powerJamTeam ?? this.engine.powerJamTeam,
+      mode: this.replayActive ? 'playing' : this.engine.mode,
       bannerText: this.activeTrickLabel ?? undefined,
     };
     this.arena.update(dt, this.elapsed, jumbotron);
@@ -1365,7 +1388,119 @@ export class RollerDerbyGame {
     this.finishJamUI();
   }
 
+  private beginJamRecording(): void {
+    this.jamReplay.start();
+    this.replayPeriod = this.engine.period;
+    this.replayJamNumber = this.engine.jamNumber;
+    this.captureJamReplayFrame(0);
+  }
+
+  private captureJamReplayFrame(dt: number): void {
+    if (!this.jamReplay.isRecording()) return;
+    this.jamReplay.capture(dt, {
+      jamClock: this.engine.jamClock,
+      homeScore: this.engine.homeScore,
+      awayScore: this.engine.awayScore,
+      leadTeam: this.engine.leadTeam,
+      powerJamTeam: this.engine.powerJamTeam,
+      skaters: this.skaters.map((sk) => ({
+        id: sk.id,
+        x: sk.position.x,
+        y: sk.position.y,
+        z: sk.position.z,
+        yaw: sk.yaw,
+        pose: sk.pose,
+        speed: Math.hypot(sk.velocity.x, sk.velocity.z),
+        role: sk.identity.role,
+        isLead: sk.isLead,
+        inBox: sk.inBox,
+      })),
+      refs: this.refs.map((ref) => ({
+        id: ref.kind,
+        x: ref.position.x,
+        y: ref.position.y,
+        z: ref.position.z,
+        yaw: ref.yaw,
+        signal: ref.signal,
+      })),
+    });
+  }
+
+  private startJamReplay(): void {
+    if (!this.jamReplay.hasReplay() || this.engine.mode !== 'jam_summary') {
+      this.hud.pushToast('No jam recording available yet.', 'warning');
+      return;
+    }
+    this.replayActive = true;
+    this.replayTime = 0;
+    this.replayCameraPreset = this.cameraRig.getPreset();
+    this.cameraRig.setPreset('overhead');
+    this.arena.setJumbotronVisible(false);
+    this.player.clearInputs();
+    this.hud.showReplay(this.replayPeriod, this.replayJamNumber);
+    this.applyReplaySample(0);
+  }
+
+  private stopJamReplay(restoreSummary = true): void {
+    if (!this.replayActive) return;
+    this.replayActive = false;
+    this.hud.hideReplay();
+    this.cameraRig.setPreset(this.replayCameraPreset);
+    this.arena.setJumbotronVisible(this.replayCameraPreset !== 'overhead');
+    this.applyReplaySample(this.jamReplay.duration());
+    if (restoreSummary && this.engine.lastJamSummary) {
+      this.hud.showJamSummary(this.engine.lastJamSummary, this.engine.jamHistory);
+    }
+    this.pushHudSnapshot();
+  }
+
+  private updateJamReplay(dt: number): void {
+    this.replayTime += dt;
+    const duration = this.jamReplay.duration();
+    this.applyReplaySample(this.replayTime);
+    this.hud.updateReplayProgress(duration > 0 ? this.replayTime / duration : 1);
+    this.cameraRig.update(dt, this.getUserSkater().position, this.getUserSkater().yaw, 0, false, false, false);
+    if (this.replayTime >= duration) {
+      this.stopJamReplay();
+    }
+  }
+
+  private applyReplaySample(time: number): void {
+    const sample = this.jamReplay.sample(time);
+    if (!sample) return;
+    const skaterById = new Map(this.skaters.map((sk) => [sk.id, sk]));
+    for (const frame of sample.skaters) {
+      const sk = skaterById.get(frame.id);
+      if (!sk) continue;
+      sk.position.set(frame.x, frame.y, frame.z);
+      sk.yaw = frame.yaw;
+      sk.pose = frame.pose;
+      sk.isLead = frame.isLead;
+      sk.inBox = frame.inBox;
+      if (sk.identity.role !== frame.role) {
+        sk.identity.role = frame.role;
+        sk.rig.setHelmetCover(frame.role);
+      }
+      sk.rig.setLeadGlow(frame.isLead);
+      sk.rig.group.position.copy(sk.position);
+      sk.rig.group.rotation.set(0, sk.yaw, 0);
+      sk.rig.setWheelSpeed(frame.speed);
+      sk.rig.updateAnimation(frame.pose, 1 / 60, Math.min(1.5, frame.speed / 7.6));
+    }
+    for (const frame of sample.refs) {
+      const ref = this.refs.find((item) => item.kind === frame.id);
+      if (!ref) continue;
+      ref.position.set(frame.x, frame.y, frame.z);
+      ref.yaw = frame.yaw;
+      ref.signal = frame.signal;
+      ref.rig.group.position.copy(ref.position);
+      ref.rig.group.rotation.set(0, ref.yaw, 0);
+      ref.rig.updateAnimation(0, 1 / 60, ref.signal);
+    }
+  }
+
   private finishJamUI(): void {
+    this.jamReplay.finish();
     this.returnFromPenaltyBoxTakeover('jam_end', false);
     this.jammerReturnNoticeTimer = 0;
     this.ai.cancelCoachSpeech();
@@ -1401,6 +1536,16 @@ export class RollerDerbyGame {
     const user = this.getUserSkater();
     const speed = Math.hypot(user.velocity.x, user.velocity.z);
     const rules = this.engine.getRulesSnapshot();
+    const replaySample = this.replayActive ? this.jamReplay.sample(this.replayTime) : null;
+    if (replaySample) {
+      rules.jamClock = replaySample.jamClock;
+      rules.homeScore = replaySample.homeScore;
+      rules.awayScore = replaySample.awayScore;
+      rules.leadTeam = replaySample.leadTeam;
+      rules.powerJamTeam = replaySample.powerJamTeam;
+      rules.period = this.replayPeriod;
+      rules.jamNumber = this.replayJamNumber;
+    }
     rules.homePenaltiesInBox = this.skaters.filter((s) => s.team === 'home' && s.inBox).length;
     rules.awayPenaltiesInBox = this.skaters.filter((s) => s.team === 'away' && s.inBox).length;
 
@@ -1461,9 +1606,17 @@ export class RollerDerbyGame {
     const gap = signedTrackDelta(user.coords.s, this.engine.packS);
     const packAheadLabel = gap > 1.2 ? 'BEHIND PACK' : gap < -1.2 ? 'AHEAD OF PACK' : 'IN PACK';
 
+    const bout = this.engine.getBoutState(this.roster);
+    if (this.replayActive) {
+      bout.period = this.replayPeriod;
+      bout.jamNumber = this.replayJamNumber;
+      bout.homeScore = rules.homeScore;
+      bout.awayScore = rules.awayScore;
+    }
+
     return {
       mode: this.engine.mode,
-      bout: this.engine.getBoutState(this.roster),
+      bout,
       rules,
       user: {
         id: user.id,
@@ -1581,6 +1734,7 @@ export class RollerDerbyGame {
       },
       startJam: () => {
         this.engine.startJamNow();
+        this.beginJamRecording();
         this.hud.showPlaying();
         this.pushHudSnapshot();
       },
@@ -1637,6 +1791,7 @@ export class RollerDerbyGame {
           this.handleStartFromTitle(this.userJammerName, this.userJammerNumber);
         }
         this.engine.startJamNow();
+        this.beginJamRecording();
         this.hud.showPlaying();
         this.pushHudSnapshot();
       },

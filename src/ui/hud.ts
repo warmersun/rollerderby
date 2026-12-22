@@ -26,6 +26,8 @@ export interface HudCallbacks {
   onSelectControlMode: (mode: ControlMode) => void;
   onSelectFormation?: (formation: FormationId) => void;
   onSelectAssist?: (assist: AssistId) => void;
+  onRewatchJam?: () => void;
+  onExitReplay?: () => void;
 }
 
 export interface BoutOverStats {
@@ -249,6 +251,9 @@ export class HudController {
   private readonly preJamEl: HTMLDivElement;
   private readonly titleOverlayEl: HTMLDivElement;
   private readonly jamSummaryOverlayEl: HTMLDivElement;
+  private readonly replayBarEl: HTMLDivElement;
+  private readonly replayLabelEl: HTMLDivElement;
+  private readonly replayFillEl: HTMLDivElement;
   private readonly boutOverOverlayEl: HTMLDivElement;
   private readonly quickDrawerEl: HTMLDivElement;
 
@@ -706,6 +711,19 @@ export class HudController {
       <div class="prejam-sub">Skaters to the Jammer &amp; Pivot Lines!</div>
     `;
     this.root.appendChild(this.preJamEl);
+    this.replayBarEl = document.createElement('div');
+    this.replayBarEl.className = 'replay-bar hidden';
+    this.replayBarEl.innerHTML = `
+      <div class="replay-label">REPLAY</div>
+      <div class="replay-track"><div class="replay-fill"></div></div>
+      <button type="button" class="secondary-btn" data-action="exit-replay">Back to Summary</button>
+    `;
+    this.root.appendChild(this.replayBarEl);
+    this.replayLabelEl = this.replayBarEl.querySelector('.replay-label') as HTMLDivElement;
+    this.replayFillEl = this.replayBarEl.querySelector('.replay-fill') as HTMLDivElement;
+    this.replayBarEl.querySelector('[data-action="exit-replay"]')?.addEventListener('click', () => {
+      this.callbacks.onExitReplay?.();
+    });
     this.preJamEyebrowEl = this.preJamEl.querySelector('.prejam-eyebrow') as HTMLDivElement;
     this.preJamCountEl = this.preJamEl.querySelector('.prejam-count') as HTMLDivElement;
     this.preJamSubEl = this.preJamEl.querySelector('.prejam-sub') as HTMLDivElement;
@@ -1010,6 +1028,7 @@ export class HudController {
     this.preJamEl.classList.add('hidden');
     this.jamSummaryOverlayEl.classList.add('hidden');
     this.boutOverOverlayEl.classList.add('hidden');
+    this.replayBarEl.classList.add('hidden');
     this.quickDrawerEl.classList.add('hidden');
     this.drawerToggleBtn.classList.remove('active');
 
@@ -1028,6 +1047,7 @@ export class HudController {
     this.preJamEl.classList.remove('hidden');
     this.jamSummaryOverlayEl.classList.add('hidden');
     this.boutOverOverlayEl.classList.add('hidden');
+    this.replayBarEl.classList.add('hidden');
     this.updatePreJamCountdown(countdownSeconds, this.savedJamNumber, 1);
   }
 
@@ -1048,6 +1068,23 @@ export class HudController {
     this.preJamEl.classList.add('hidden');
     this.jamSummaryOverlayEl.classList.add('hidden');
     this.boutOverOverlayEl.classList.add('hidden');
+    this.replayBarEl.classList.add('hidden');
+  }
+
+  showReplay(period: number, jamNumber: number): void {
+    this.jamSummaryOverlayEl.classList.add('hidden');
+    this.replayBarEl.classList.remove('hidden');
+    this.replayLabelEl.textContent = `REPLAY · PERIOD ${period} · JAM ${jamNumber}`;
+    this.replayFillEl.style.transform = 'scaleX(0)';
+  }
+
+  updateReplayProgress(progress: number): void {
+    const clamped = Math.max(0, Math.min(1, progress));
+    this.replayFillEl.style.transform = `scaleX(${clamped})`;
+  }
+
+  hideReplay(): void {
+    this.replayBarEl.classList.add('hidden');
   }
 
   showJamSummary(summary: JamSummary, history?: JamSummary[]): void {
@@ -1056,6 +1093,7 @@ export class HudController {
     this.preJamEl.classList.add('hidden');
     this.jamSummaryOverlayEl.classList.remove('hidden');
     this.boutOverOverlayEl.classList.add('hidden');
+    this.replayBarEl.classList.add('hidden');
     this.quickDrawerEl.classList.add('hidden');
 
     if (history) {
@@ -1123,6 +1161,7 @@ export class HudController {
       ${buildJamHistoryHtml(this.jamHistory, homeName, awayName)}
       ${buildPreJamStrategyHtml(this.currentFormation, this.coachEnabled, this.currentControlMode, 'summary')}
       <div class="overlay-actions">
+        <button type="button" class="secondary-btn btn-lg" data-action="rewatch-jam">Rewatch Jam</button>
         <button type="button" class="primary-btn" data-action="next-jam">Next Jam →</button>
         <button type="button" class="secondary-btn btn-lg" data-action="summary-reset">Reset Bout</button>
       </div>
@@ -1156,6 +1195,8 @@ export class HudController {
 
     const nextBtn = this.jamSummaryCardEl.querySelector('[data-action="next-jam"]') as HTMLButtonElement;
     const resetBtn = this.jamSummaryCardEl.querySelector('[data-action="summary-reset"]') as HTMLButtonElement;
+    const rewatchBtn = this.jamSummaryCardEl.querySelector('[data-action="rewatch-jam"]') as HTMLButtonElement | null;
+    rewatchBtn?.addEventListener('click', () => this.callbacks.onRewatchJam?.());
     nextBtn.addEventListener('click', () => this.callbacks.onNextJam());
     resetBtn.addEventListener('click', () => {
       this.resetInternalStats();
@@ -1169,6 +1210,7 @@ export class HudController {
     this.preJamEl.classList.add('hidden');
     this.jamSummaryOverlayEl.classList.add('hidden');
     this.boutOverOverlayEl.classList.remove('hidden');
+    this.replayBarEl.classList.add('hidden');
     this.quickDrawerEl.classList.add('hidden');
 
     const hist = history ?? this.jamHistory;

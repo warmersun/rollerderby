@@ -16,6 +16,7 @@ const { decideRefereeFromJev, fallbackRefereeDecision } = await load('ai/jevBrai
 const { DerbyEngine } = await load('rules/derbyEngine');
 const { generateBoutRoster } = await load('data/derbyNames');
 const { signedTrackDelta, TRACK_LENGTH, trackToWorld } = await load('track/geometry');
+const { JamReplayRecorder } = await load('replay/jamReplay');
 await server.close();
 
 const noop = () => {};
@@ -258,4 +259,32 @@ test('clear and goat redirect home blockers toward the called assist', (t) => {
   const nearestGoat = Math.min(...homeBlockers.map((sk) => sk.position.distanceTo(awayPivot.position)));
   assert.ok(nearestGoat < 2.6);
   ai.dispose();
+});
+
+test('jam replay interpolates recorded skater positions', () => {
+  const replay = new JamReplayRecorder();
+  replay.start();
+  const base = {
+    jamClock: 120,
+    homeScore: 0,
+    awayScore: 0,
+    leadTeam: null,
+    powerJamTeam: null,
+    refs: [],
+  };
+  replay.capture(0, {
+    ...base,
+    skaters: [{ id: 'home_jammer_0', x: 0, y: 0, z: 0, yaw: 0, pose: 'skate', speed: 4, role: 'jammer', isLead: false, inBox: false }],
+  });
+  replay.capture(1, {
+    ...base,
+    jamClock: 119,
+    skaters: [{ id: 'home_jammer_0', x: 10, y: 0, z: 4, yaw: Math.PI / 2, pose: 'sprint', speed: 8, role: 'jammer', isLead: true, inBox: false }],
+  });
+  replay.finish();
+  const mid = replay.sample(0.5);
+  assert.equal(replay.hasReplay(), true);
+  assert.ok(Math.abs(mid.skaters[0].x - 5) < 1e-6);
+  assert.ok(Math.abs(mid.skaters[0].z - 2) < 1e-6);
+  assert.equal(mid.jamClock, 119.5);
 });

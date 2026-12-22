@@ -15,7 +15,7 @@ const { SkaterAiController } = await load('ai/skaterAi');
 const { decideRefereeFromJev, fallbackRefereeDecision } = await load('ai/jevBrains');
 const { DerbyEngine } = await load('rules/derbyEngine');
 const { generateBoutRoster } = await load('data/derbyNames');
-const { signedTrackDelta, TRACK_LENGTH } = await load('track/geometry');
+const { signedTrackDelta, TRACK_LENGTH, trackToWorld } = await load('track/geometry');
 await server.close();
 
 const noop = () => {};
@@ -109,6 +109,75 @@ test('a delayed call cannot reset a box timer or stack penalties on a queued blo
   assert.equal(engine.issuePenalty(waiting, skaters, 'direction'), null);
   assert.equal(waiting.penaltiesCount, 1);
   assert.equal(engine.homeJamPenalties, 3);
+});
+
+function placeSkater(sk, s, lateral, y = 0) {
+  const pos = trackToWorld(s, lateral);
+  sk.position.set(pos.x, y, pos.z);
+  sk.velocity.set(0, 0, 0);
+  sk.grounded = y <= 0;
+}
+
+test('skating gradually off the track still draws a cut when re-entering ahead', () => {
+  const { engine, skaters } = lineup();
+  const jammer = skaters.find((sk) => sk.team === 'home' && sk.identity.role === 'jammer');
+  placeSkater(jammer, 2.0, 0);
+  engine.step(0.05, skaters);
+
+  const halfWidth = jammer.coords.width * 0.5;
+  placeSkater(jammer, 2.0, -(halfWidth + 0.08));
+  engine.step(0.05, skaters);
+  assert.equal(jammer.coords.inBounds, false);
+  assert.ok(jammer.coords.distOutside < 0.18);
+  assert.equal(jammer.oobActive, true);
+
+  placeSkater(jammer, 5.2, -(halfWidth + 0.9));
+  engine.step(0.05, skaters);
+  placeSkater(jammer, 9.2, 0);
+  const events = engine.step(0.05, skaters);
+
+  assert.equal(jammer.lastPenalty, 'cut_track');
+  assert.equal(jammer.inBox, true);
+  assert.ok(events.some((ev) => ev.penalty === 'cut_track' && ev.skater === jammer));
+});
+
+test('leaving the track and returning without passing anyone is legal', () => {
+  const { engine, skaters } = lineup();
+  const jammer = skaters.find((sk) => sk.team === 'home' && sk.identity.role === 'jammer');
+  placeSkater(jammer, 2.0, 0);
+  engine.step(0.05, skaters);
+
+  const halfWidth = jammer.coords.width * 0.5;
+  placeSkater(jammer, 2.0, -(halfWidth + 0.08));
+  engine.step(0.05, skaters);
+  placeSkater(jammer, 2.0, -(halfWidth + 0.7));
+  engine.step(0.05, skaters);
+  placeSkater(jammer, 2.0, 0);
+  engine.step(0.05, skaters);
+
+  assert.equal(jammer.inBox, false);
+  assert.equal(jammer.penaltiesCount, 0);
+  assert.equal(jammer.oobActive, false);
+});
+
+test('an airborne return onto the track still counts as a cut after landing', () => {
+  const { engine, skaters } = lineup();
+  const jammer = skaters.find((sk) => sk.team === 'home' && sk.identity.role === 'jammer');
+  placeSkater(jammer, 2.0, 0);
+  engine.step(0.05, skaters);
+
+  const halfWidth = jammer.coords.width * 0.5;
+  placeSkater(jammer, 2.0, -(halfWidth + 0.5), 0.8);
+  engine.step(0.05, skaters);
+  placeSkater(jammer, 9.2, 0, 0.6);
+  engine.step(0.05, skaters);
+  assert.equal(jammer.inBox, false);
+
+  jammer.grounded = true;
+  jammer.position.y = 0;
+  engine.step(0.05, skaters);
+  assert.equal(jammer.lastPenalty, 'cut_track');
+  assert.equal(jammer.inBox, true);
 });
 
 test('a confident review still needs evidence; a real back block is penalized', () => {

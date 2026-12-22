@@ -31,6 +31,8 @@ const JAMMER_MIN_SWAP_SECONDS = 10.0; // WFTDA jammer box swap minimum serve tim
 const STAR_PASS_PROXIMITY_M = 1.6;
 const OUT_OF_PLAY_WARN_SEC = 2.5;
 const OUT_OF_PLAY_PENALTY_SEC = 6.0;
+/** Ignore tiny boundary jitter; anything deeper starts a cut-track trip. */
+const OUT_OF_BOUNDS_TRACK_M = 0.04;
 const REVERSE_SPEED_THRESHOLD = -1.6;
 const REVERSE_WARN_SEC = 1.5;
 const REVERSE_PENALTY_SEC = 3.2;
@@ -899,8 +901,9 @@ export class DerbyEngine {
       const oppTeam: TeamSide = sk.team === 'home' ? 'away' : 'home';
       const oppActive = skaters.filter((o) => o.team === oppTeam && !o.inBox && !o.fouledOut);
 
-      // Stepping or launching meaningfully out of bounds (both lateral < 0 inside AND lateral > 0 outside)
-      if (sk.wasInBounds && !sk.coords.inBounds && sk.coords.distOutside > 0.18) {
+      // Arm on a real exit even if the first off-track frame was only a shallow clip.
+      // wasInBounds flips on that first frame, so this must keep checking while OOB.
+      if (!sk.oobActive && !sk.coords.inBounds && sk.coords.distOutside > OUT_OF_BOUNDS_TRACK_M) {
         sk.oobActive = true;
         sk.oobBypassTimer = 0;
         sk.oobAheadIds.clear();
@@ -930,8 +933,9 @@ export class DerbyEngine {
       }
 
       // Re-entering in bounds grounded: if ANY opposing skater who was genuinely ahead is now behind -> Cut Track
+      // Wait until grounded so an airborne crossing still counts on landing.
       // (Legal apex jumps clear oobActive in evaluateUserLandingForReview before this check fires.)
-      if (!sk.wasInBounds && sk.coords.inBounds && sk.grounded && sk.oobActive) {
+      if (sk.oobActive && sk.coords.inBounds && sk.grounded) {
         let cutCount = 0;
         for (const o of oppActive) {
           if (sk.oobAheadIds.has(o.id) && sk.unwrappedS > o.unwrappedS + 0.45) {

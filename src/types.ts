@@ -330,6 +330,10 @@ export interface HudSnapshot {
   jev: JevTelemetrySnapshot;
   coachEnabled: boolean;
   coachShoutout: CoachShoutout | null;
+  penaltyTakeoverAvailable: boolean;
+  penaltyTakeoverActive: boolean;
+  boxedJammerTimeLeft: number;
+  boxedJammerSeated: boolean;
 }
 
 export interface JumbotronState {
@@ -380,6 +384,7 @@ export interface DebugApi {
   getJevStatus: () => JevTelemetrySnapshot;
   setCoachEnabled?: (enabled: boolean) => void;
   setControlMode?: (mode: ControlMode) => void;
+  togglePenaltyDefenseTakeover?: () => boolean;
 }
 
 declare global {

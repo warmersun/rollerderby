@@ -21,6 +21,7 @@ export interface HudCallbacks {
   onJammerIdentityChange: (name: string, number: string) => void;
   onToggleMute: () => boolean;
   onToggleCoach: () => boolean;
+  onTogglePenaltyTakeover?: () => boolean;
   onSelectControlMode: (mode: ControlMode) => void;
   onSelectFormation?: (formation: FormationId) => void;
 }
@@ -56,6 +57,7 @@ const CONTROLS_LIST: ReadonlyArray<{ key: string; desc: string }> = [
   { key: '1–4', desc: 'Wall / Tripod / Bridge / Sweep' },
   { key: 'C', desc: 'Call Off Jam (Lead)' },
   { key: 'F', desc: 'Star Pass to Pivot' },
+  { key: 'B', desc: 'Take Over Defense (in Box)' },
   { key: 'R', desc: 'Recenter Camera' },
 ];
 
@@ -854,6 +856,12 @@ export class HudController {
       this.quickDrawerEl.classList.add('hidden');
       this.drawerToggleBtn.classList.remove('active');
     });
+
+    listen(this.actionPromptEl, 'click', () => {
+      if (this.actionPromptEl.dataset.action === 'penalty-takeover') {
+        this.callbacks.onTogglePenaltyTakeover?.();
+      }
+    });
   }
 
   private emitStart(): void {
@@ -1337,6 +1345,12 @@ export class HudController {
 
     // Status pills
     const pills: string[] = [];
+    if (snapshot.penaltyTakeoverActive) {
+      const boxStatus = snapshot.boxedJammerSeated
+        ? `${snapshot.boxedJammerTimeLeft.toFixed(1)}s${snapshot.boxedJammerTimeLeft <= 10 ? ' — STAND!' : ''}`
+        : 'REPORTING';
+      pills.push(`<span class="status-pill defense-takeover">🛡 DEFENDING — JAMMER IN BOX (${boxStatus})</span>`);
+    }
     if (user.fouledOut) {
       pills.push('<span class="status-pill fouled-out">🚫 FOULED OUT</span>');
     } else if (user.inPenaltyBox) {
@@ -1422,6 +1436,15 @@ export class HudController {
     starPassChip.cd.style.transform = 'scaleX(0)';
 
     // Active formation segmented indicator (sync all selectors)
+    if (snapshot.controlMode === 'offense') {
+      const unlockedForTakeover = snapshot.penaltyTakeoverActive;
+      this.formationHintEl.textContent = unlockedForTakeover ? 'Keys 1–4 (Takeover)' : 'JEV AUTO';
+      this.formationHintEl.classList.toggle('jev-auto-hint', !unlockedForTakeover);
+      this.formationBtns.forEach((btn) => {
+        btn.disabled = !unlockedForTakeover;
+        btn.classList.toggle('jev-locked', !unlockedForTakeover);
+      });
+    }
     if (user.formation !== this.currentFormation) {
       this.setFormation(user.formation);
     } else {
@@ -1499,13 +1522,21 @@ export class HudController {
         this.jevHomeAutoRowEl.classList.remove('hidden');
         this.jevHomeAutoRoleEl.textContent =
           snapshot.controlMode === 'offense' ? 'Home Defense' : 'Home Jammer';
-        this.updateJevRow(
-          this.jevHomeAutoRowEl,
-          this.jevHomeAutoDotEl,
-          this.jevHomeAutoLabelEl,
-          this.jevHomeAutoLatencyEl,
-          snapshot.jev.homeAuto,
-        );
+        if (snapshot.controlMode === 'offense' && snapshot.penaltyTakeoverActive) {
+          this.jevHomeAutoDotEl.className = 'jev-dot live';
+          this.jevHomeAutoLabelEl.className = 'jev-label';
+          this.jevHomeAutoLabelEl.textContent = 'User Takeover';
+          this.jevHomeAutoLatencyEl.textContent = '';
+          this.jevHomeAutoRowEl.title = 'You are temporarily controlling Home Defense while your Jammer serves a penalty';
+        } else {
+          this.updateJevRow(
+            this.jevHomeAutoRowEl,
+            this.jevHomeAutoDotEl,
+            this.jevHomeAutoLabelEl,
+            this.jevHomeAutoLatencyEl,
+            snapshot.jev.homeAuto,
+          );
+        }
       } else {
         this.jevHomeAutoRowEl.classList.add('hidden');
       }
@@ -1533,10 +1564,17 @@ export class HudController {
           : null);
 
     if (activePrompt && snapshot.mode === 'playing') {
-      this.actionPromptEl.className = `action-prompt tone-${activePrompt.tone}`;
+      const isTakeover = activePrompt.key === 'B';
+      this.actionPromptEl.className = `action-prompt tone-${activePrompt.tone}${isTakeover ? ' clickable' : ''}`;
+      if (isTakeover) {
+        this.actionPromptEl.dataset.action = 'penalty-takeover';
+      } else {
+        delete this.actionPromptEl.dataset.action;
+      }
       this.actionPromptKeyEl.textContent = activePrompt.key;
       this.actionPromptLabelEl.textContent = activePrompt.label;
     } else {
+      delete this.actionPromptEl.dataset.action;
       this.actionPromptEl.classList.add('hidden');
     }
 

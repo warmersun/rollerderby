@@ -412,6 +412,13 @@ body {
   color: #fee2e2;
 }
 
+.status-pill.defense-takeover {
+  background: rgba(15, 118, 110, 0.92);
+  border-color: rgba(94, 234, 212, 0.85);
+  color: #ecfeff;
+  box-shadow: 0 0 18px rgba(45, 212, 191, 0.3);
+}
+
 /* =====================================================================
    TOP-LEFT JAMMER TELEMETRY PANEL
    ===================================================================== */
@@ -1318,6 +1325,16 @@ body {
 .action-prompt.tone-trick .action-prompt-key {
   background: #d8b4fe;
   color: #2e1065;
+}
+
+.action-prompt.clickable {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.action-prompt.clickable:hover {
+  transform: translateX(-50%) translateY(-1px);
+  filter: brightness(1.1);
 }
 
 /* Pre-jam countdown banner */

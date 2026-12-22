@@ -293,15 +293,38 @@ export class CameraRig {
       }
       this.targetYaw += diff * (1 - Math.exp(-autoStrength * safeDt));
     } else if (!this.dragging && this.userOrbitCooldown <= 0 && isInBox) {
-      if (speed > 0.6) {
-        // Watch the skater skate briskly off the track into the Penalty Box
-        const diff = normalizeAngleDiff(targetYawHeading, this.targetYaw);
-        this.targetYaw += diff * (1 - Math.exp(-5.0 * safeDt));
-      } else {
-        // Once seated, swing to face +Z toward the track from behind the box chair
-        const diff = normalizeAngleDiff(0, this.targetYaw);
-        this.targetYaw += diff * (1 - Math.exp(-3.6 * safeDt));
+      if (speed <= 0.6 && targetPos.z < -8.6) {
+        // Unobstructed inside-rail Penalty Box overlook: stays strictly in front of the
+        // back rail (z=-10.85) and signboard (z=-11.18) while framing both the seated
+        // skater and the live pack on the back straightaway.
+        const sideSign = targetPos.x <= 0 ? -1 : 1;
+        const desiredX = Math.max(
+          -CAM_LIMIT_X,
+          Math.min(CAM_LIMIT_X, targetPos.x + sideSign * 2.15),
+        );
+        this.desiredCamPos.set(desiredX, 3.55, -10.48);
+        this.lookTarget.set(targetPos.x * 0.45, 1.15, -3.2);
+
+        const blend = 1 - Math.exp(-4.5 * safeDt);
+        this.camera.position.lerp(this.desiredCamPos, blend);
+        this.smoothFocus.lerp(this.lookTarget, blend);
+        this.camera.lookAt(this.smoothFocus);
+
+        const syncedYaw = Math.atan2(
+          this.lookTarget.x - this.camera.position.x,
+          this.lookTarget.z - this.camera.position.z,
+        );
+        this.yaw = syncedYaw;
+        this.targetYaw = syncedYaw;
+
+        this.applyShake(safeDt);
+        this.updateFov(safeDt, false, false);
+        return;
       }
+
+      // Watch the skater skate briskly off the track into the Penalty Box
+      const diff = normalizeAngleDiff(targetYawHeading, this.targetYaw);
+      this.targetYaw += diff * (1 - Math.exp(-5.0 * safeDt));
     }
 
     const desiredDist = isInBox
@@ -330,7 +353,7 @@ export class CameraRig {
       this.smoothFocus.z += (targetPos.z - this.smoothFocus.z) * followBlend;
     }
 
-    this.applyChaseTransform();
+    this.applyChaseTransform(isInBox);
     this.applyShake(safeDt);
     this.updateFov(safeDt, isSprinting, isAirborne);
   }
@@ -357,7 +380,7 @@ export class CameraRig {
     this.camera.lookAt(this.smoothFocus);
   }
 
-  private applyChaseTransform(): void {
+  private applyChaseTransform(clampInBox = false): void {
     const horizDist = Math.cos(this.pitch) * this.distance;
     const vertOffset = Math.sin(this.pitch) * this.distance;
 
@@ -366,9 +389,9 @@ export class CameraRig {
     let camZ = this.smoothFocus.z - Math.cos(this.yaw) * horizDist;
     let camY = this.smoothFocus.y + vertOffset;
 
-    // Clamp inside arena walls and above hardwood floor
+    // Clamp inside arena walls and above hardwood floor (and in front of penalty box sign when in box)
     camX = Math.max(-CAM_LIMIT_X, Math.min(CAM_LIMIT_X, camX));
-    camZ = Math.max(-CAM_LIMIT_Z, Math.min(CAM_LIMIT_Z, camZ));
+    camZ = Math.max(clampInBox ? -10.5 : -CAM_LIMIT_Z, Math.min(CAM_LIMIT_Z, camZ));
     camY = Math.max(FLOOR_CLEARANCE, Math.min(18.5, camY));
 
     this.camera.position.set(camX, camY, camZ);

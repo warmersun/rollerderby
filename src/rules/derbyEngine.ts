@@ -696,9 +696,13 @@ export class DerbyEngine {
 
     let minU = Infinity;
     let maxU = -Infinity;
+    // Blockers beside each other can have different lap counts after a
+    // split. Measure this cluster on one lap, even across the start line.
+    const anchor = this.snapToPhaseNear(this.packUnwrappedS, bestCluster[0].coords.s);
     for (const b of bestCluster) {
-      if (b.unwrappedS < minU) minU = b.unwrappedS;
-      if (b.unwrappedS > maxU) maxU = b.unwrappedS;
+      const position = this.snapToPhaseNear(anchor, b.coords.s);
+      minU = Math.min(minU, position);
+      maxU = Math.max(maxU, position);
     }
 
     this.packValid = true;
@@ -917,7 +921,7 @@ export class DerbyEngine {
         }
         if (overtakenWhileOob >= 2 && sk.coords.distOutside > 1.4 && sk.oobBypassTimer >= 1.4) {
           const pen = this.issuePenalty(sk, skaters, 'cut_track');
-          events.push({ ...pen, penaltyCountPassed: overtakenWhileOob });
+          if (pen) events.push({ ...pen, penaltyCountPassed: overtakenWhileOob });
           continue;
         }
       }
@@ -936,7 +940,7 @@ export class DerbyEngine {
         sk.oobBypassTimer = 0;
         if (cutCount > 0) {
           const pen = this.issuePenalty(sk, skaters, 'cut_track');
-          events.push({ ...pen, penaltyCountPassed: cutCount });
+          if (pen) events.push({ ...pen, penaltyCountPassed: cutCount });
           continue;
         }
       }
@@ -954,13 +958,14 @@ export class DerbyEngine {
         sk.outOfPlayWarned = false;
         continue;
       }
-      const behind = this.packRearUnwrappedS - sk.unwrappedS;
-      const ahead = sk.unwrappedS - this.packFrontUnwrappedS;
+      const position = this.snapToPhaseNear(this.packUnwrappedS, sk.coords.s);
+      const behind = this.packRearUnwrappedS - position;
+      const ahead = position - this.packFrontUnwrappedS;
       const outOfPlay =
         behind > TRACK_CONSTANTS.ENGAGEMENT_ZONE_BACK_M ||
         ahead > TRACK_CONSTANTS.ENGAGEMENT_ZONE_FRONT_M;
 
-      if (outOfPlay) {
+      if (outOfPlay && sk.stumbleTimer <= 0) {
         sk.outOfPlayTimer += safeDt;
         if (sk.outOfPlayTimer >= OUT_OF_PLAY_WARN_SEC) {
           sk.outOfPlayWarned = true;
@@ -969,7 +974,8 @@ export class DerbyEngine {
         if (blockedOutOfPlay || sk.outOfPlayTimer >= OUT_OF_PLAY_PENALTY_SEC) {
           sk.outOfPlayTimer = 0;
           sk.outOfPlayWarned = false;
-          events.push(this.issuePenalty(sk, skaters, 'out_of_play'));
+          const pen = this.issuePenalty(sk, skaters, 'out_of_play');
+          if (pen) events.push(pen);
         }
       } else {
         sk.outOfPlayTimer = Math.max(0, sk.outOfPlayTimer - safeDt * 2.0);
@@ -997,7 +1003,8 @@ export class DerbyEngine {
         if (sk.reverseTimer >= REVERSE_PENALTY_SEC) {
           sk.reverseTimer = 0;
           sk.reverseWarned = false;
-          events.push(this.issuePenalty(sk, skaters, 'direction'));
+          const pen = this.issuePenalty(sk, skaters, 'direction');
+          if (pen) events.push(pen);
         }
       } else {
         sk.reverseTimer = Math.max(0, sk.reverseTimer - safeDt * 1.5);
@@ -1033,7 +1040,8 @@ export class DerbyEngine {
             culprit = b;
           }
         }
-        events.push(this.issuePenalty(culprit, skaters, 'failure_to_reform'));
+        const pen = this.issuePenalty(culprit, skaters, 'failure_to_reform');
+        if (pen) events.push(pen);
       }
     } else {
       this.noPackTimer = 0;
@@ -1347,16 +1355,10 @@ export class DerbyEngine {
     return null;
   }
 
-  issuePenalty(skater: SkaterEntity, allSkaters: SkaterEntity[], type: PenaltyType): RuleEvent {
-    if (skater.fouledOut) {
-      return {
-        kind: 'foul_out',
-        team: skater.team,
-        skater,
-        penalty: type,
-        message: `${skater.identity.name} #${skater.identity.number} already fouled out`,
-      };
-    }
+  issuePenalty(skater: SkaterEntity, allSkaters: SkaterEntity[], type: PenaltyType): RuleEvent | null {
+    // A third blocker stays on track pending a chair. Don't keep charging her
+    // for the same unresolved play or restart a sentence on a late review.
+    if (skater.inBox || skater.boxQueued || skater.fouledOut) return null;
 
     skater.penaltiesCount += 1;
     skater.jamPenaltiesCount += 1;

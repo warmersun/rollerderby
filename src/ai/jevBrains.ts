@@ -304,7 +304,7 @@ export const REFEREE_QUESTIONS = {
     instructions:
       'If `review_kind` is `incident`, does `incident` describe an illegal WFTDA roller derby penalty foul that warrants sending the skater to the penalty box?',
     criteria: {
-      true: 'A clear illegal action occurred: forceful contact straight into an opponent back (`approach_dot_into_back >= 0.72`), an illegal block while clearly out of bounds (`actor_in_bounds` false and `actor_dist_outside_m > 0.25`), blocking while skating clockwise (`direction_clockwise` true), blocking while out of play (`is_out_of_play` true), or cutting the track on EITHER the inside infield OR outside lane ahead of opponents without a legal apex jump (`skaters_passed_while_oob > 0` or `skipped_opponents_infield` true with `had_apex_takeoff` false).',
+      true: 'A clear illegal action occurred: forceful contact straight into an opponent back (`approach_dot_into_back >= 0.78`), an illegal block while clearly out of bounds (`actor_in_bounds` false and `actor_dist_outside_m > 0.4`), blocking while skating clockwise (`direction_clockwise` true), blocking while out of play (`is_out_of_play` true), or cutting the track on EITHER the inside infield OR outside lane ahead of opponents without a legal apex jump (`skaters_passed_while_oob > 0` or `skipped_opponents_infield` true with `had_apex_takeoff` false).',
       false: 'No illegal foul occurred: `review_kind` is `flow_check`, contact was legal side/hip-to-hip/shoulder checking (`approach_dot_into_back < 0.65`, `actor_in_bounds` true, not clockwise, not out of play), or an infield jump was a legal apex jump (`had_apex_takeoff` true).',
     },
   } satisfies NoulQuestionSpec,
@@ -315,11 +315,11 @@ export const REFEREE_QUESTIONS = {
       'Which WFTDA rule category best describes `incident` right now?',
     criteria: {
       back_block:
-        'Contact initiated into the opponent back zone (`approach_dot_into_back >= 0.72`).',
+        'Contact initiated into the opponent back zone (`approach_dot_into_back >= 0.78`).',
       cut_track:
         'A skater stepped or skated out of bounds on EITHER the inside infield OR outside edge and passed opponents without a legal apex jump (`skaters_passed_while_oob > 0` or `skipped_opponents_infield` true with `had_apex_takeoff` false).',
       oob_block:
-        'A skater initiated a block while clearly outside the track boundary (`actor_in_bounds` false and `actor_dist_outside_m > 0.25`).',
+        'A skater initiated a block while clearly outside the track boundary (`actor_in_bounds` false and `actor_dist_outside_m > 0.4`).',
       multiplayer:
         'Blockers formed an impenetrable linked multiplayer wall preventing a jammer from passing between them.',
       out_of_play:
@@ -417,6 +417,20 @@ const PENALTY_LABELS: Record<PenaltyType, string> = {
   failure_to_reform: 'No Pack — Reform!',
 };
 
+// A review can downgrade a borderline play, but cannot invent a foul with no
+// matching evidence. Pack formation and duration violations belong to the engine.
+function observedFoul(incident: RefereeIncidentDetails): FoulCategoryOption {
+  if (incident.incident_type === 'infield_landing') {
+    const skipped = incident.skipped_opponents_infield || (incident.skaters_passed_while_oob ?? 0) > 0;
+    return skipped && !incident.had_apex_takeoff ? 'cut_track' : 'legal_play';
+  }
+  if (incident.direction_clockwise) return 'direction';
+  if (incident.is_out_of_play) return 'out_of_play';
+  if (incident.approach_dot_into_back >= 0.78) return 'back_block';
+  if (!incident.actor_in_bounds && incident.actor_dist_outside_m > 0.4) return 'oob_block';
+  return 'legal_play';
+}
+
 /** Auditable deterministic officiating policy mapping Referee Jev judgments to calls. */
 export function decideRefereeFromJev(
   state: RefereeJevState,
@@ -436,7 +450,8 @@ export function decideRefereeFromJev(
     const foulProb = answers.is_penalty_foul.noul;
     const category = answers.foul_category.choice;
 
-    if (foulProb >= JEV_THRESHOLDS.penaltyCallNoul && category !== 'legal_play') {
+    if (foulProb >= JEV_THRESHOLDS.penaltyCallNoul && category !== 'legal_play' &&
+        category === observedFoul(state.incident)) {
       return {
         penaltyCall: category,
         isWarning: false,
@@ -646,38 +661,9 @@ export function fallbackRefereeDecision(state: RefereeJevState): RefereeJevResul
     watchFocus = 'pack_rear';
   }
 
-  let foulCategory: FoulCategoryOption = 'legal_play';
-  let foulProb = 0.1;
-
-  if (state.review_kind === 'incident' && incident) {
-    if (incident.direction_clockwise) {
-      foulCategory = 'direction';
-      foulProb = 0.94;
-    } else if (incident.is_out_of_play) {
-      foulCategory = 'out_of_play';
-      foulProb = 0.92;
-    } else if (incident.incident_type === 'contact' && incident.approach_dot_into_back >= 0.78) {
-      foulCategory = 'back_block';
-      foulProb = 0.92;
-    } else if (
-      incident.incident_type === 'contact' &&
-      !incident.actor_in_bounds &&
-      incident.actor_dist_outside_m > 0.4
-    ) {
-      foulCategory = 'oob_block';
-      foulProb = 0.9;
-    } else if (
-      incident.incident_type === 'infield_landing' &&
-      !incident.had_apex_takeoff &&
-      (incident.skipped_opponents_infield || (incident.skaters_passed_while_oob ?? 0) > 0)
-    ) {
-      foulCategory = 'cut_track';
-      foulProb = 0.92;
-    } else if (incident.incident_type === 'contact' && incident.approach_dot_into_back >= 0.6) {
-      foulCategory = 'legal_play';
-      foulProb = 0.48;
-    }
-  }
+  const foulCategory = state.review_kind === 'incident' && incident ? observedFoul(incident) : 'legal_play';
+  const closeContact = incident?.incident_type === 'contact' && incident.approach_dot_into_back >= 0.6;
+  const foulProb = foulCategory !== 'legal_play' ? 0.92 : closeContact ? 0.48 : 0.1;
 
   const answers: RefereeJevAnswers = {
     is_penalty_foul: { type: 'noul', noul: foulProb },

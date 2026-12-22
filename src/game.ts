@@ -4,6 +4,7 @@ import { SoundSystemImpl } from './audio/sound';
 import { generateBoutRoster, getSuggestedDerbyNames } from './data/derbyNames';
 import { CameraRig, type CameraPreset } from './entities/cameraRig';
 import {
+  PACK_CRUISE_SPEED,
   PlayerController,
   SPRINT_SPEED,
   resolveSkaterCollisions,
@@ -15,6 +16,7 @@ import { DerbyEngine, FOUL_OUT_LIMIT } from './rules/derbyEngine';
 import {
   TRACK_CONSTANTS,
   TRACK_LENGTH,
+  getTrackTangent,
   signedTrackDelta,
   trackToWorld,
   worldToTrackCoords,
@@ -410,6 +412,7 @@ export class RollerDerbyGame {
 
   private handleShuffleRoster(): void {
     this.roster = generateBoutRoster(this.userJammerName, this.userJammerNumber);
+    this.applyControlModeToRoster(this.controlMode);
     this.buildSkaterRigs();
     this.engine.lineupSkaters(this.skaters);
     this.arena.setTeamNames(
@@ -457,6 +460,7 @@ export class RollerDerbyGame {
     this.returnFromPenaltyBoxTakeover('jam_end', false);
     this.engine.resetBout();
     this.roster = generateBoutRoster(this.userJammerName, this.userJammerNumber);
+    this.applyControlModeToRoster(this.controlMode);
     this.buildSkaterRigs();
     this.engine.lineupSkaters(this.skaters);
     this.arena.setTeamNames(
@@ -626,8 +630,15 @@ export class RollerDerbyGame {
     );
   }
 
+  // Offense keeps ownership of the jammer. Derive the temporary controls from
+  // her actual box state, including carryover jams and early jammer swaps.
+  private formationOnlyDefense(user = this.getUserSkater()): boolean {
+    return this.engine.mode === 'playing' && this.controlMode === 'offense' &&
+      user.identity.role === 'jammer' && user.inBox && !user.fouledOut;
+  }
+
   private isPenaltyTakeoverAvailable(): boolean {
-    if (this.engine.mode !== 'playing' || this.controlMode === 'defense') return false;
+    if (this.engine.mode !== 'playing' || this.controlMode !== 'both') return false;
     if (this.penaltyBoxTakeoverJammerId !== null) return true;
     const user = this.getUserSkater();
     return (
@@ -639,7 +650,7 @@ export class RollerDerbyGame {
   }
 
   private togglePenaltyBoxDefenseTakeover(): boolean {
-    if (this.engine.mode !== 'playing' || this.controlMode === 'defense') return false;
+    if (!this.isPenaltyTakeoverAvailable()) return false;
 
     if (this.penaltyBoxTakeoverJammerId !== null) {
       this.returnFromPenaltyBoxTakeover('manual', true);
@@ -738,6 +749,7 @@ export class RollerDerbyGame {
         if (this.engine.mode !== 'playing' || attacker.inBox || attacker.fouledOut) return;
         if (verdict.penaltyCall) {
           const pen = this.engine.issuePenalty(attacker, this.skaters, verdict.penaltyCall);
+          if (!pen) return;
           this.handleRuleEvent({
             ...pen,
             message: `REF (Jev): ${pen.message}`,
@@ -782,6 +794,7 @@ export class RollerDerbyGame {
           if (this.engine.mode !== 'playing' || actor.inBox || actor.fouledOut) return;
           if (verdict.penaltyCall) {
             const pen = this.engine.issuePenalty(actor, this.skaters, verdict.penaltyCall);
+            if (!pen) return;
             this.handleRuleEvent({
               ...pen,
               message: `REF (Jev): ${pen.message}`,
@@ -795,7 +808,7 @@ export class RollerDerbyGame {
   }
 
   private handleSelectFormationFromUi(formation: FormationId): void {
-    if (this.engine.mode === 'playing' && this.controlMode === 'offense' && !this.penaltyBoxTakeoverJammerId) {
+    if (this.engine.mode === 'playing' && this.controlMode === 'offense' && !this.formationOnlyDefense()) {
       return;
     }
     this.setFormation(formation);
@@ -933,6 +946,7 @@ export class RollerDerbyGame {
       }
 
       const activeUserPre = this.getUserSkater();
+      const formationsOnly = this.formationOnlyDefense(activeUserPre);
 
       // Player physics & controls
       const pRes = this.player.update(
@@ -942,12 +956,11 @@ export class RollerDerbyGame {
         this.cameraRig.getYaw(),
         true,
         this.cameraRig.isManualOrbitActive(),
+        this.engine.packValid ? this.engine.packS : undefined,
       );
 
-      if (pRes.events.formation && (this.controlMode !== 'offense' || this.penaltyBoxTakeoverJammerId !== null)) {
-        this.setFormation(pRes.events.formation);
-      }
-      if (pRes.events.recenter) {
+      if (pRes.events.formation) this.handleSelectFormationFromUi(pRes.events.formation);
+      if (pRes.events.recenter && !formationsOnly) {
         this.cameraRig.recenter(activeUserPre.position, activeUserPre.yaw);
       }
       if (
@@ -963,7 +976,7 @@ export class RollerDerbyGame {
         this.cameraRig.addShake(0.45);
         this.finishJam('calloff');
       }
-      if (pRes.events.starPass && this.controlMode !== 'defense' && activeUserPre.identity.role === 'jammer') {
+      if (pRes.events.starPass && !activeUserPre.inBox && this.controlMode !== 'defense' && activeUserPre.identity.role === 'jammer') {
         const spEv = this.engine.tryStarPass(this.skaters);
         if (spEv) {
           this.sound.play('star_pass', 1.1);
@@ -1012,7 +1025,7 @@ export class RollerDerbyGame {
       }
 
       // Update AI pack, Jev Away Jammer, and 2 Jev-guided Zebra Refs
-      const effectiveAiControlMode: ControlMode = this.penaltyBoxTakeoverJammerId ? 'both' : this.controlMode;
+      const effectiveAiControlMode = formationsOnly ? 'both' : this.controlMode;
       const aiRes = this.ai.update(
         dt,
         this.skaters,
@@ -1036,7 +1049,7 @@ export class RollerDerbyGame {
       );
       this.engine.awayFormation = this.ai.getAwayFormation();
 
-      if (this.controlMode === 'offense' && !this.penaltyBoxTakeoverJammerId && aiRes.jevHomeFormation) {
+      if (effectiveAiControlMode === 'offense' && aiRes.jevHomeFormation) {
         this.setFormation(aiRes.jevHomeFormation, true);
       }
       if (aiRes.homeCallOffRequested && this.controlMode === 'defense' && this.engine.leadTeam === 'home') {
@@ -1106,15 +1119,16 @@ export class RollerDerbyGame {
         : 0;
       this.sound.setSkateSpeed(speed);
 
-      this.cameraRig.update(
-        dt,
-        activeUser.position,
-        activeUser.yaw,
-        speed,
-        activeUser.isSprinting,
-        !activeUser.grounded,
-        activeUser.inBox,
-      );
+      if (this.formationOnlyDefense(activeUser)) {
+        const focusS = this.engine.packValid ? this.engine.packS
+          : this.getPenaltyTakeoverDefender()?.coords.s ?? this.engine.packS;
+        const tangent = getTrackTangent(focusS);
+        this.cameraRig.update(dt, trackToWorld(focusS, 0), Math.atan2(tangent.x, tangent.z),
+          PACK_CRUISE_SPEED, false, false);
+      } else {
+        this.cameraRig.update(dt, activeUser.position, activeUser.yaw, speed,
+          activeUser.isSprinting, !activeUser.grounded, activeUser.inBox);
+      }
     } else {
       // jam_summary or bout_over
       this.sound.setSkateSpeed(0);
@@ -1248,14 +1262,20 @@ export class RollerDerbyGame {
           this.transferUserFromFouledOut(ev.skater);
         }
         break;
-      case 'box_release':
-        this.hud.pushToast(ev.message, 'info');
+      case 'box_release': {
+        const backOnOffense = this.controlMode === 'offense' && ev.skater?.identity.isUser && ev.skater.identity.role === 'jammer';
+        if (backOnOffense) {
+          this.hud.pushToast('Back on offense — WASD to skate!', 'lead');
+        } else {
+          this.hud.pushToast(ev.message, 'info');
+        }
         if (ev.skater && ev.skater.id === this.penaltyBoxTakeoverJammerId) {
           this.returnFromPenaltyBoxTakeover('released', true);
         } else if (ev.skater?.identity.isUser) {
           this.cameraRig.recenter(ev.skater.position, ev.skater.yaw);
         }
         break;
+      }
       case 'jam_end':
         this.sound.play('whistle_jam_end', 1.1);
         this.triggerRefSignal('jam_end', 2.6);
@@ -1321,9 +1341,10 @@ export class RollerDerbyGame {
       !user.inBox &&
       !user.fouledOut;
 
-    const penaltyTakeoverActive = this.penaltyBoxTakeoverJammerId !== null;
+    const formationsOnly = this.formationOnlyDefense(user);
+    const penaltyTakeoverActive = formationsOnly || this.penaltyBoxTakeoverJammerId !== null;
     const penaltyTakeoverAvailable = this.isPenaltyTakeoverAvailable();
-    const boxedJammer = penaltyTakeoverActive
+    const boxedJammer = this.penaltyBoxTakeoverJammerId !== null
       ? (this.skaters.find((s) => s.id === this.penaltyBoxTakeoverJammerId) ?? null)
       : user.inBox && user.identity.role === 'jammer'
         ? user
@@ -1344,7 +1365,9 @@ export class RollerDerbyGame {
     if (this.engine.mode === 'playing' && user.coords.isApexZone && user.coords.inBounds && user.grounded && !user.inBox) {
       prompts.push({ key: 'SPACE', label: 'Apex Jump Zone!', tone: 'trick', active: true });
     }
-    if (penaltyTakeoverActive && prompts.length === 0) {
+    if (formationsOnly) {
+      prompts.push({ key: '1–4', label: 'Choose a formation · Pivot on auto', tone: 'trick', active: true });
+    } else if (penaltyTakeoverActive && prompts.length === 0) {
       prompts.push({ key: 'B', label: 'Return to Penalty Box', tone: 'info', active: true });
     }
 
@@ -1498,7 +1521,7 @@ export class RollerDerbyGame {
         const sk = this.skaters.find((s) => s.id === id);
         if (sk) {
           const ev = this.engine.issuePenalty(sk, this.skaters, type);
-          this.handleRuleEvent(ev);
+          if (ev) this.handleRuleEvent(ev);
         }
       },
       setJamClock: (seconds: number) => {
@@ -1555,7 +1578,7 @@ export class RollerDerbyGame {
       issueTestPenalty: (type: PenaltyType = 'back_block') => {
         const user = this.getUserSkater();
         const ev = this.engine.issuePenalty(user, this.skaters, type);
-        this.handleRuleEvent(ev);
+        if (ev) this.handleRuleEvent(ev);
         this.pushHudSnapshot();
       },
       getJevStatus: () => this.ai.getJevStatus(),

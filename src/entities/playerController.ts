@@ -6,6 +6,7 @@ import {
   getTrackOutwardNormal,
   getTrackTangent,
   isInsidePenaltyBoxZone,
+  signedTrackDelta,
   worldToTrackCoords,
   wrapS,
 } from '../track/geometry';
@@ -116,6 +117,7 @@ export interface PlayerUpdateResult {
   trickLabel: string | null;
 }
 
+export const PACK_CRUISE_SPEED = 3.5;
 export const CRUISE_SPEED = 7.6;
 export const SPRINT_SPEED = 10.9;
 export const GRAVITY = 23.0;
@@ -501,6 +503,7 @@ export class PlayerController {
     cameraYaw: number,
     allowMovement: boolean,
     manualOrbitActive = false,
+    packS?: number,
   ): PlayerUpdateResult {
     const safeDt = Math.min(Math.max(dt, 0), 0.05);
     const events = this.consumeEvents();
@@ -629,6 +632,7 @@ export class PlayerController {
     // Stays in the track frame while braking/reversing so steering never snaps frames mid-stride.
     // Falls back to camera-relative steering only while manually orbiting.
     const steerCoords = worldToTrackCoords(user.position.x, user.position.z);
+    const defending = user.identity.role !== 'jammer';
     const useTrackFrame = !manualOrbitActive;
     let fwdX: number;
     let fwdZ: number;
@@ -636,7 +640,8 @@ export class PlayerController {
     let rightZ: number;
 
     if (useTrackFrame) {
-      const lookS = wrapS(steerCoords.s + 0.9);
+      // Compensate for steering lag without carving across the inside line on every turn.
+      const lookS = wrapS(steerCoords.s + (defending ? 0.2 : 0.36));
       const tan = getTrackTangent(lookS, this.tempTrackTan);
       const out = getTrackOutwardNormal(lookS, this.tempTrackOut);
       fwdX = tan.x;
@@ -673,14 +678,38 @@ export class PlayerController {
 
     // Base target skating speed
     const speedCap = user.isSprinting ? SPRINT_SPEED : CRUISE_SPEED;
-    const targetVx = moveX * speedCap;
-    const targetVz = moveZ * speedCap;
+    let targetVx = moveX * speedCap;
+    let targetVz = moveZ * speedCap;
+    if (defending) {
+      // Skate relative to the moving pack. W advances to the front, S drops back,
+      // and A/D change lanes without losing forward momentum. Shift helps catch up.
+      const tan = getTrackTangent(steerCoords.s, this.tempTrackTan);
+      const out = getTrackOutwardNormal(steerCoords.s, this.tempTrackOut);
+      const forward = useTrackFrame ? inputFwd : moveX * tan.x + moveZ * tan.z;
+      const side = useTrackFrame ? inputRight : moveX * out.x + moveZ * out.z;
+      const gap = packS === undefined ? 0 : signedTrackDelta(packS, steerCoords.s);
+      const offset = forward * (user.isSprinting ? 2.6 : 1.8);
+      const pace = THREE.MathUtils.clamp(PACK_CRUISE_SPEED + (offset - gap) * 1.6, 0, user.isSprinting ? 7 : 5.5);
+      const along = pace * (steerCoords.isTurn ? 1 + steerCoords.lateral / TRACK_CONSTANTS.R_REF : 1);
+      const edge = steerCoords.width / 2 - SKATER_RADIUS;
+      const lane = THREE.MathUtils.clamp(steerCoords.lateral + side, -edge, edge);
+      const across = THREE.MathUtils.clamp((lane - steerCoords.lateral) * 3.8, -4, 4);
+      targetVx = tan.x * along + out.x * across;
+      targetVz = tan.z * along + out.z * across;
+    } else if (useTrackFrame && inputFwd > 0 && !inputRight) {
+      // Recover from a shove when skating straight; explicit lane input still wins.
+      const edge = steerCoords.width / 2 - SKATER_RADIUS;
+      const lane = THREE.MathUtils.clamp(steerCoords.lateral, -edge, edge);
+      const correction = THREE.MathUtils.clamp((lane - steerCoords.lateral) * 5, -5, 5);
+      targetVx += rightX * correction;
+      targetVz += rightZ * correction;
+    }
 
     // Quad-skate physics: rolling coast when hands-off, crisp plow stop when braking with S, smooth carving grip otherwise
     if (user.stumbleTimer <= 0 && user.evadeTimer <= 0.14) {
       const curSpd = Math.hypot(user.velocity.x, user.velocity.z);
       const brakingAgainstForward =
-        user.grounded &&
+        !defending && user.grounded &&
         inputFwd < 0 &&
         curSpd > 0.8 &&
         user.velocity.x * fwdX + user.velocity.z * fwdZ > 0.4;
@@ -695,13 +724,13 @@ export class PlayerController {
           this.particles.emitSkateDust(user.position, user.velocity, 0.7);
         }
       } else {
-        const accel = user.grounded ? (hasInput ? 16.0 : 3.2) : 3.2;
+        const accel = user.grounded ? (hasInput || defending ? 16.0 : 3.2) : 3.2;
         const blend = 1 - Math.exp(-accel * safeDt);
         user.velocity.x += (targetVx - user.velocity.x) * blend;
         user.velocity.z += (targetVz - user.velocity.z) * blend;
 
         // Gentle centripetal alignment in turns while carving forward so Shift sprints hold the rail cleanly
-        if (user.grounded && steerCoords.isTurn && inputFwd > 0 && useTrackFrame) {
+        if (!defending && user.grounded && steerCoords.isTurn && inputFwd > 0 && useTrackFrame) {
           const postCurSpd = Math.hypot(user.velocity.x, user.velocity.z);
           if (postCurSpd > 1.5) {
             const curDirX = user.velocity.x / postCurSpd;
@@ -725,7 +754,7 @@ export class PlayerController {
     // Turn smoothly toward movement direction + compute realistic turn banking lean
     const prevYaw = user.yaw;
     const horizSpeed = Math.hypot(user.velocity.x, user.velocity.z);
-    if (hasInput && user.spinTimer <= 0) {
+    if (!defending && hasInput && user.spinTimer <= 0) {
       const desiredYaw = Math.atan2(moveX, moveZ);
       user.yaw += normalizeAngleDiff(desiredYaw, user.yaw) * (1 - Math.exp(-12.5 * safeDt));
     } else if (horizSpeed > 0.6 && user.spinTimer <= 0) {

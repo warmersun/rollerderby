@@ -5,6 +5,7 @@ import {
   COOLDOWN_JUKE,
   COOLDOWN_SPIN,
   GRAVITY,
+  PACK_CRUISE_SPEED,
   clampToArena,
   keepOutsidePenaltyBox,
   type SkaterEntity,
@@ -131,6 +132,7 @@ export class SkaterAiController {
   private jammerInFlight = false;
   private jammerAbort: AbortController | null = null;
   private pendingAwayCallOff = false;
+  private powerJamRecovery = 0;
 
   // TypeSafe Jev Away Defense state
   private awayDefStatus: JevAgentStatus = createInitialStatus('Standing by');
@@ -265,6 +267,7 @@ export class SkaterAiController {
     this.jammerDecision = null;
     this.jammerPollTimer = 0.25;
     this.pendingAwayCallOff = false;
+    this.powerJamRecovery = 0;
     this.jammerStatus = createInitialStatus('Standing by');
 
     this.awayDefAbort?.abort();
@@ -358,7 +361,7 @@ export class SkaterAiController {
     this.refIncidentAborts.add(abort);
 
     const timer = window.setTimeout(() => {
-      if (settled || this.disposed) return;
+      if (settled || this.disposed || abort.signal.aborted) return;
       timedOut = true;
       abort.abort();
       this.refIncidentAborts.delete(abort);
@@ -603,7 +606,7 @@ export class SkaterAiController {
         // Execute instant tactical maneuver once on receipt if still eligible
         if (!jammer.inBox && !jammer.fouledOut && jammer.stumbleTimer <= 0) {
           jammer.aiLateralBias = result.targetLateralM;
-          if (result.callOff && jammer.isLead && !homeJammerInBox) {
+          if (result.callOff && jammer.isLead && !homeJammerInBox && !this.powerJamRecovery) {
             this.pendingAwayCallOff = true;
             jammer.callOffTimer = 1.4;
           } else if (result.maneuver === 'slice_juke') {
@@ -1109,7 +1112,7 @@ export class SkaterAiController {
 
         if (!homeJammer.inBox && !homeJammer.fouledOut && homeJammer.stumbleTimer <= 0) {
           homeJammer.aiLateralBias = result.targetLateralM;
-          if (result.callOff && homeJammer.isLead && !awayJammerInBox) {
+          if (result.callOff && homeJammer.isLead && !awayJammerInBox && !this.powerJamRecovery) {
             this.pendingHomeCallOff = true;
             homeJammer.callOffTimer = 1.4;
           } else if (result.maneuver === 'slice_juke') {
@@ -1159,9 +1162,9 @@ export class SkaterAiController {
     const safeDt = Math.min(Math.max(dt, 0), 0.05);
     const hits: AiHitEvent[] = [];
     const aiLandings: SkaterEntity[] = [];
-    let awayCallOffRequested = this.pendingAwayCallOff;
+    const awayCallOffRequested = this.pendingAwayCallOff;
     this.pendingAwayCallOff = false;
-    let homeCallOffRequested = this.pendingHomeCallOff;
+    const homeCallOffRequested = this.pendingHomeCallOff;
     this.pendingHomeCallOff = false;
     const jevHomeFormation = this.pendingJevHomeFormation;
     this.pendingJevHomeFormation = undefined;
@@ -1171,8 +1174,10 @@ export class SkaterAiController {
     this.pendingPackCallout = null;
 
     const homeBlockers = skaters.filter(
-      (s) => s.team === 'home' && !s.identity.isUser && s.identity.role !== 'jammer' && !s.inBox && !s.fouledOut,
+      (s) => s.team === 'home' && s.identity.role !== 'jammer' && !s.inBox && !s.fouledOut,
     );
+    // Opponents must see the player pivot, but she doesn't occupy an AI slot.
+    const homeFormationSkaters = homeBlockers.filter((s) => !s.identity.isUser);
     const awayBlockers = skaters.filter(
       (s) => s.team === 'away' && s.identity.role !== 'jammer' && !s.inBox && !s.fouledOut,
     );
@@ -1181,6 +1186,10 @@ export class SkaterAiController {
       skaters.find((s) => s.team === 'home' && s.identity.role === 'jammer' && !s.fouledOut);
     const awayJammer = skaters.find((s) => s.team === 'away' && s.identity.role === 'jammer' && !s.fouledOut);
     const homeJammer = skaters.find((s) => s.team === 'home' && s.identity.role === 'jammer' && !s.fouledOut);
+
+    // Don't end a power jam on the very frame a jammer gets control back.
+    this.powerJamRecovery = homeJammer?.inBox || awayJammer?.inBox
+      ? 5 : Math.max(0, this.powerJamRecovery - safeDt);
 
     if (isPlaying) {
       // Schedule Away Defense Jev decisions (replaces random formation cycling!)
@@ -1338,8 +1347,6 @@ export class SkaterAiController {
       }
     }
 
-    const packCruiseSpeed = isPlaying ? (packValid ? 4.35 : 3.6) : 0;
-
     for (const sk of skaters) {
       if (sk.identity.isUser) continue;
 
@@ -1442,7 +1449,7 @@ export class SkaterAiController {
       } else {
         // Blocker / Pivot AI
         const isHome = sk.team === 'home';
-        const squad = isHome ? homeBlockers : awayBlockers;
+        const squad = isHome ? homeFormationSkaters : awayBlockers;
         const idx = squad.indexOf(sk);
         const formation = isHome ? homeFormation : this.awayFormation;
         const oppJammer = isHome ? awayJammer : homeJammer;
@@ -1462,12 +1469,12 @@ export class SkaterAiController {
         );
 
         const maxSpd = formation === 'sweep' && isHome ? 6.6 : oppJammer ? 6.2 : 5.4;
-        const baseCruise = Math.min(maxSpd, Math.max(packCruiseSpeed, 4.9));
-        this.steerAlongTrack(sk, slot.s, slot.lateral, baseCruise, safeDt);
+        this.steerAlongTrack(sk, slot.s, slot.lateral, maxSpd, safeDt);
 
         // Attempt readable legal hip checks against the opposing jammer OR nearby opposing blockers.
         // Only initiate when legally in bounds, in play, moving CCW, and NOT stumbling.
         if (
+          packValid && !sk.boxQueued &&
           sk.cooldowns.block <= 0 &&
           sk.aiCooldown <= 0 &&
           sk.coords.inBounds &&
@@ -1478,8 +1485,14 @@ export class SkaterAiController {
           let hitTarget: SkaterEntity | null = null;
           let bestDist = Infinity;
 
+          // Challenge the jammer or clear a teammate's path, not every passing blocker.
+          const allyGap = allyJammer && !allyJammer.inBox ? signedTrackDelta(allyJammer.coords.s, sk.coords.s) : 0;
+          const clearingLane = allyJammer && allyGap > 0 && allyGap < 3.5;
           for (const opp of skaters) {
             if (opp.team === sk.team || opp.inBox || opp.fouledOut) continue;
+            if (!opp.coords.inBounds || opp.stumbleTimer > 0 || opp.hitFlashTimer > 0) continue;
+            if (opp.identity.role !== 'jammer' &&
+                (!clearingLane || Math.abs(opp.coords.lateral - allyJammer.coords.lateral) > 0.9)) continue;
             if (opp.evadeTimer > 0 || opp.spinTimer > 0 || !opp.grounded) continue;
             const dxC = opp.position.x - sk.position.x;
             const dzC = opp.position.z - sk.position.z;
@@ -1526,17 +1539,11 @@ export class SkaterAiController {
               (sk.velocity.z - hitTarget.velocity.z) * nz;
             const isHeavy = relClosing > 5.2 || attackerSpd > 6.4;
 
-            const push = isHeavy
-              ? hitTarget.identity.isUser
-                ? 7.8
-                : 8.6
-              : hitTarget.identity.isUser
-                ? 5.6
-                : 6.2;
+            const push = isHeavy ? 6.5 : 4.2;
             hitTarget.velocity.x += nx * push;
             hitTarget.velocity.z += nz * push;
-            hitTarget.stumbleTimer = Math.max(hitTarget.stumbleTimer, isHeavy ? 0.52 : 0.32);
-            hitTarget.hitFlashTimer = 0.24;
+            hitTarget.stumbleTimer = isHeavy ? 0.4 : 0.22;
+            hitTarget.hitFlashTimer = 0.5;
             hitTarget.rig.setHitFlash(true);
 
             const contact = new THREE.Vector3(
@@ -1649,8 +1656,8 @@ export class SkaterAiController {
     return {
       hits,
       aiLandings,
-      awayCallOffRequested,
-      homeCallOffRequested,
+      awayCallOffRequested: awayCallOffRequested && this.powerJamRecovery === 0,
+      homeCallOffRequested: homeCallOffRequested && this.powerJamRecovery === 0,
       jevHomeFormation,
       packCallout,
     };
@@ -1718,10 +1725,12 @@ export class SkaterAiController {
     sk.apexTakeoffS = sk.coords.s;
     sk.apexTakeoffUnwrappedS = sk.unwrappedS;
     sk.wentOverInfieldInAir = false;
-    const tan = getTrackTangent(sk.coords.s, this.tempTangent);
-    const boost = sk.isSprinting ? 2.4 : 1.7;
-    sk.velocity.x += tan.x * boost;
-    sk.velocity.z += tan.z * boost;
+    // Aim along a chord to an in-bounds landing. Launching straight along the
+    // tangent carried the jammer off the outside rail on almost every turn.
+    const flight = 2 * APEX_JUMP_SPEED / GRAVITY;
+    const landing = trackToWorld(sk.coords.s + (sk.isSprinting ? 6.8 : 5.6), -0.65, this.tempTarget);
+    sk.velocity.x = (landing.x - sk.position.x) / flight;
+    sk.velocity.z = (landing.z - sk.position.z) / flight;
     this.particles.emitSkateDust(sk.position, sk.velocity, 1.0);
     return true;
   }
@@ -1795,10 +1804,10 @@ export class SkaterAiController {
         slotS = wrapS(anchorS + 0.3);
         slotLat = jamLat * 0.45 + 0.9;
       } else {
-        const rawOffS = (allyJammer ? allyJammer.coords.s : anchorS) + 2.2;
-        const clampedOffDelta = Math.max(-4.6, Math.min(4.6, signedTrackDelta(packS, rawOffS)));
-        slotS = wrapS(packS + clampedOffDelta);
-        slotLat = allyJammer ? -Math.sign(allyJammer.coords.lateral || 1) * 0.85 : 1.05;
+        const support = allyJammer && !allyJammer.inBox ? allyJammer : null;
+        const gap = support ? signedTrackDelta(packS, support.coords.s) : 0;
+        slotS = wrapS(packS + THREE.MathUtils.clamp(gap + 1.6, -1.9, 1.9));
+        slotLat = support ? -Math.sign(support.coords.lateral || 1) * 0.85 : 1.05;
       }
     } else if (formation === 'bridge') {
       // Compact bridge spanning ~2.5m so it stays linked inside 3.048m pack proximity
@@ -1810,10 +1819,10 @@ export class SkaterAiController {
         slotLat = (idx === 2 ? -0.85 : 0.85) + jamLat * 0.3;
       }
     } else {
-      const leadS = allyJammer ? allyJammer.coords.s : packS;
-      const rawSweepS = leadS + 2.6 + (idx % 2) * 1.0;
-      const clampedSweepDelta = Math.max(-4.6, Math.min(4.6, signedTrackDelta(packS, rawSweepS)));
-      slotS = wrapS(packS + clampedSweepDelta);
+      // Sweep across the threat when short-handed; never chase a boxed or distant jammer.
+      const supportGap = allyJammer && !allyJammer.inBox ? signedTrackDelta(packS, allyJammer.coords.s) : 0;
+      const sweep = THREE.MathUtils.clamp(supportGap + 1.5, -1.4, 1.4);
+      slotS = wrapS(packS + sweep + (idx % 2) - 0.5);
       slotLat = idx < 2 ? -1.1 + idx * 0.65 : 0.5 + (idx - 2) * 0.65;
     }
 
@@ -1887,7 +1896,7 @@ export class SkaterAiController {
       wantSprint = jammer.stamina > 25 && (!blockedClose || bestScore > 1.25);
 
       if (jammer.grounded && jammer.stumbleTimer <= 0) {
-        if (jammer.coords.isApexZone && jammer.coords.inBounds && jammer.coords.lateral < 0.35) {
+        if (nearPack && jammer.coords.isApexZone && jammer.coords.inBounds && jammer.coords.lateral < 0.35) {
           this.tryAiApexJump(jammer);
         } else if (blockedClose) {
           if (bestScore >= 0.95) {
@@ -1900,7 +1909,7 @@ export class SkaterAiController {
 
       if (
         jammer.isLead &&
-        !oppJammerInBox &&
+        !oppJammerInBox && !this.powerJamRecovery &&
         (jamScore >= 4 || (jamClock < 25 && scoreDiff >= 0) || (jamScore >= 2 && scoreDiff > 6))
       ) {
         if (jammer.team === 'away') this.pendingAwayCallOff = true;
@@ -1950,7 +1959,11 @@ export class SkaterAiController {
     const tan = getTrackTangent(tanSampleS, this.tempTangent);
     const out = getTrackOutwardNormal(c.s, this.tempOutNormal);
 
-    let vAlong = Math.max(-maxSpeed * 0.45, Math.min(maxSpeed, ds * 2.8));
+    // A formation slot moves with the pack. Match its pace first, then close the
+    // gap. Blockers ahead of their slot coast instead of charging clockwise.
+    let vAlong = sk.identity.role === 'jammer'
+      ? Math.min(maxSpeed, ds * 2.8)
+      : THREE.MathUtils.clamp(PACK_CRUISE_SPEED + ds * 1.6, 0, maxSpeed);
     // Strong inward pull when close to or outside the track edge (replaces teleport clamp)
     const edgeExcess = Math.max(0, Math.abs(c.lateral) - (halfW - 0.25));
     let returnBoost = edgeExcess > 0 ? Math.sign(-c.lateral) * Math.min(3.5, edgeExcess * 4.5) : 0;

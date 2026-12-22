@@ -1,0 +1,97 @@
+// Run with node --test tests/gameplay.test.mjs. No renderer or Jev connection required.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { Group, Vector3 } from 'three';
+import { createServer } from 'vite';
+
+const server = await createServer({
+  configFile: false,
+  server: { middlewareMode: true, hmr: false },
+  optimizeDeps: { noDiscovery: true },
+});
+const load = (path) => server.ssrLoadModule(`/src/${path}.ts`);
+const { PlayerController, resolveSkaterCollisions } = await load('entities/playerController');
+const { SkaterAiController } = await load('ai/skaterAi');
+const { decideRefereeFromJev, fallbackRefereeDecision } = await load('ai/jevBrains');
+const { DerbyEngine } = await load('rules/derbyEngine');
+const { generateBoutRoster } = await load('data/derbyNames');
+const { signedTrackDelta, TRACK_LENGTH } = await load('track/geometry');
+await server.close();
+
+const noop = () => {};
+const effects = { play: noop, emitBurst: noop, emitImpactSparks: noop, emitSkateDust: noop };
+
+function lineup() {
+  const roster = generateBoutRoster('Test', '13', 42);
+  const skaters = [...roster.home.skaters, ...roster.away.skaters].map((identity) => ({
+    id: identity.id, identity, team: identity.team, canonicalRole: identity.role,
+    rig: { group: new Group(), setHelmetCover: noop, setHitFlash: noop, setLeadGlow: noop,
+      updateAnimation: noop, setWheelSpeed: noop },
+    position: new Vector3(), velocity: new Vector3(), maxStamina: 100,
+    aiCooldown: 0.5, aiLateralBias: 0, penaltiesCount: 0,
+    cooldowns: { juke: 0, spin: 0, jump: 0, block: 0 },
+    initialPassedIds: new Set(), passedIdsThisPass: new Set(), oobAheadIds: new Set(),
+  }));
+  const engine = new DerbyEngine();
+  engine.beginPreJam(skaters);
+  engine.startJamNow();
+  return { engine, skaters };
+}
+
+test('pivot stays with a rolling pack through turns, sprints and formation changes', (t) => {
+  globalThis.window = new EventTarget();
+  t.after(() => { delete globalThis.window; });
+  t.mock.method(Math, 'random', () => 0.5);
+  const { engine, skaters } = lineup();
+  const player = new PlayerController(effects, effects);
+  const ai = new SkaterAiController(effects, effects);
+  // Disable remote polling only; run the local strategies and collisions.
+  for (const poll of ['pollAwayDefenseJev', 'pollAwayJammerJev', 'pollRefereeFlowJev', 'pollHomeJammerJev']) {
+    t.mock.method(ai, poll, noop);
+  }
+  for (const sk of skaters) sk.identity.isUser = sk.team === 'home' && sk.identity.role === 'pivot';
+  const pivot = skaters.find((sk) => sk.identity.isUser);
+  const dt = 1 / 40;
+  for (let frame = 0; frame < 2400; frame++) {
+    const formation = ['wall', 'tripod', 'bridge', 'sweep'][Math.floor(frame / 600)];
+    player.setVirtualMove(true, false, false, false, frame % 400 < 100);
+    player.update(dt, pivot, skaters, 0, true, false, engine.packValid ? engine.packS : undefined);
+    const result = ai.update(dt, skaters, [], formation, engine.packS, engine.packFrontS,
+      engine.packRearS, engine.packValid, true, engine.jamClock, engine.awayJamScore,
+      engine.homeJamScore, engine.awayScore, engine.homeScore, engine.leadTeam,
+      engine.initialTripDone.away, engine.initialTripDone.home, false, 'defense');
+    for (const sk of result.aiLandings) engine.evaluateUserLandingForReview(sk, skaters);
+    resolveSkaterCollisions(skaters, undefined, (sk, _, kind) => engine.issuePenalty(sk, skaters, kind));
+    engine.step(dt, skaters);
+    assert.equal(pivot.inBox, false);
+    if (engine.packValid) assert.ok(Math.abs(signedTrackDelta(engine.packS, pivot.coords.s)) < 6);
+  }
+  assert.ok(engine.packUnwrappedS > 2 * TRACK_LENGTH);
+  assert.ok(engine.homeJamPenalties + engine.awayJamPenalties < 3);
+  player.dispose();
+  ai.dispose();
+});
+
+test('a delayed call cannot reset a box timer or stack penalties on a queued blocker', () => {
+  const { engine, skaters } = lineup();
+  const [first, second, waiting] = skaters.filter((sk) => sk.team === 'home' && sk.identity.role !== 'jammer');
+  for (const sk of [first, second, waiting]) engine.issuePenalty(sk, skaters, 'back_block');
+  first.pose = 'box';
+  engine.step(0.05, skaters);
+  const remaining = first.boxTimer;
+  assert.equal(engine.issuePenalty(first, skaters, 'direction'), null);
+  assert.equal(first.boxTimer, remaining);
+  assert.equal(waiting.boxQueued, true);
+  assert.equal(engine.issuePenalty(waiting, skaters, 'direction'), null);
+  assert.equal(waiting.penaltiesCount, 1);
+  assert.equal(engine.homeJamPenalties, 3);
+});
+
+test('a confident review still needs evidence; a real back block is penalized', () => {
+  const state = { review_kind: 'incident', track_state: { pack_valid: true, pack_span_m: 4 },
+    incident: { incident_type: 'contact', actor_in_bounds: true, approach_dot_into_back: 0.95 } };
+  const review = fallbackRefereeDecision(state);
+  assert.equal(review.penaltyCall, 'back_block');
+  state.incident.approach_dot_into_back = 0.1;
+  assert.equal(decideRefereeFromJev(state, review.answers).penaltyCall, null);
+});

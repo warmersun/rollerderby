@@ -57,7 +57,7 @@ const CONTROLS_LIST: ReadonlyArray<{ key: string; desc: string }> = [
   { key: '1–4', desc: 'Wall / Tripod / Bridge / Sweep' },
   { key: 'C', desc: 'Call Off Jam (Lead)' },
   { key: 'F', desc: 'Star Pass to Pivot' },
-  { key: 'B', desc: 'Take Over Defense (in Box)' },
+  { key: 'B', desc: 'Play Both: take over defense in box' },
   { key: 'R', desc: 'Recenter Camera' },
 ];
 
@@ -504,7 +504,6 @@ export class HudController {
       const id = btn.dataset.formation as FormationId;
       this.formationBtns.set(id, btn);
       const handler = () => {
-        if (this.currentControlMode === 'offense') return;
         this.callbacks.onSelectFormation?.(id);
       };
       btn.addEventListener('click', handler);
@@ -1345,15 +1344,18 @@ export class HudController {
 
     // Status pills
     const pills: string[] = [];
+    const formationsOnly = snapshot.controlMode === 'offense' && snapshot.penaltyTakeoverActive;
+    this.hudLayerEl.classList.toggle('formations-only', formationsOnly);
     if (snapshot.penaltyTakeoverActive) {
       const boxStatus = snapshot.boxedJammerSeated
         ? `${snapshot.boxedJammerTimeLeft.toFixed(1)}s${snapshot.boxedJammerTimeLeft <= 10 ? ' — STAND!' : ''}`
         : 'REPORTING';
-      pills.push(`<span class="status-pill defense-takeover">🛡 DEFENDING — JAMMER IN BOX (${boxStatus})</span>`);
+      const label = formationsOnly ? 'DEFENSE · 1–4 ONLY' : 'DEFENDING';
+      pills.push(`<span class="status-pill defense-takeover">${label} — JAMMER IN BOX (${boxStatus})</span>`);
     }
     if (user.fouledOut) {
       pills.push('<span class="status-pill fouled-out">🚫 FOULED OUT</span>');
-    } else if (user.inPenaltyBox) {
+    } else if (user.inPenaltyBox && !formationsOnly) {
       if (!user.penaltySeated) {
         pills.push('<span class="status-pill penalty-box">⚠ REPORT TO PENALTY BOX</span>');
       } else {
@@ -1362,7 +1364,7 @@ export class HudController {
           `<span class="status-pill penalty-box">⚠ PENALTY BOX — ${user.penaltyTimeLeft.toFixed(1)}s${standTag}</span>`,
         );
       }
-    } else if (snapshot.mode === 'playing') {
+    } else if (snapshot.mode === 'playing' && !formationsOnly) {
       if (user.directionWarning) {
         pills.push('<span class="status-pill direction-warning">⚠ WRONG DIRECTION!</span>');
       }
@@ -1438,7 +1440,7 @@ export class HudController {
     // Active formation segmented indicator (sync all selectors)
     if (snapshot.controlMode === 'offense') {
       const unlockedForTakeover = snapshot.penaltyTakeoverActive;
-      this.formationHintEl.textContent = unlockedForTakeover ? 'Keys 1–4 (Takeover)' : 'JEV AUTO';
+      this.formationHintEl.textContent = unlockedForTakeover ? 'Your call · 1–4' : 'JEV AUTO';
       this.formationHintEl.classList.toggle('jev-auto-hint', !unlockedForTakeover);
       this.formationBtns.forEach((btn) => {
         btn.disabled = !unlockedForTakeover;
@@ -1465,10 +1467,9 @@ export class HudController {
     );
 
     // Radar pack label & camera label
-    this.radarPackTagEl.textContent = rules.packValid
-      ? snapshot.packAheadLabel || `${Math.abs(snapshot.packGapMeters).toFixed(0)}m`
-      : 'NO PACK';
-    this.radarCamChipEl.textContent = `${snapshot.cameraLabel} · R Recenter`;
+    this.radarPackTagEl.textContent = !rules.packValid ? 'NO PACK'
+      : formationsOnly ? 'PACK VIEW' : snapshot.packAheadLabel || `${Math.abs(snapshot.packGapMeters).toFixed(0)}m`;
+    this.radarCamChipEl.textContent = formationsOnly ? snapshot.cameraLabel : `${snapshot.cameraLabel} · R Recenter`;
 
     // Render WFTDA oval radar
     this.radar.update({
@@ -1525,7 +1526,7 @@ export class HudController {
         if (snapshot.controlMode === 'offense' && snapshot.penaltyTakeoverActive) {
           this.jevHomeAutoDotEl.className = 'jev-dot live';
           this.jevHomeAutoLabelEl.className = 'jev-label';
-          this.jevHomeAutoLabelEl.textContent = 'User Takeover';
+          this.jevHomeAutoLabelEl.textContent = 'You · 1–4';
           this.jevHomeAutoLatencyEl.textContent = '';
           this.jevHomeAutoRowEl.title = 'You are temporarily controlling Home Defense while your Jammer serves a penalty';
         } else {

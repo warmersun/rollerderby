@@ -242,6 +242,21 @@ export class CameraRig {
     }
   }
 
+  /** Track the jammer from the infield so the back rail never hides her chair. */
+  followToBox(dt: number, pos: THREE.Vector3): void {
+    this.lookTarget.set(pos.x, pos.y + 1.05, pos.z);
+    this.smoothFocus.lerp(this.lookTarget, 1 - Math.exp(-15 * dt));
+    this.desiredCamPos.set(pos.x - 1.8, pos.y + 4.2, Math.min(CAM_LIMIT_Z, pos.z + 6));
+    this.camera.position.lerp(this.desiredCamPos, 1 - Math.exp(-6 * dt));
+    this.camera.lookAt(this.smoothFocus);
+    this.yaw = this.targetYaw = Math.atan2(
+      this.smoothFocus.x - this.camera.position.x,
+      this.smoothFocus.z - this.camera.position.z,
+    );
+    this.applyShake(dt);
+    this.updateFov(dt, false, false);
+  }
+
   update(
     dt: number,
     targetPos: THREE.Vector3,

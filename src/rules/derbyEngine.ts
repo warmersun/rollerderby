@@ -295,6 +295,10 @@ export class DerbyEngine {
     }
   }
 
+  getSeatedSeconds(sk: SkaterEntity): number {
+    return sk.inBox && sk.boxServedStart >= 0 ? this.simTime - sk.boxServedStart : 0;
+  }
+
   private parkFouledOut(sk: SkaterEntity): void {
     sk.inBox = false;
     sk.boxQueued = false;

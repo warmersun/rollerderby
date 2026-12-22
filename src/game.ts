@@ -637,6 +637,15 @@ export class RollerDerbyGame {
       user.identity.role === 'jammer' && user.inBox && !user.fouledOut;
   }
 
+  private penaltyDefensePhase(user: SkaterEntity): HudSnapshot['penaltyDefensePhase'] {
+    if (!this.formationOnlyDefense(user)) return null;
+    if (user.pose !== 'box') return 'reporting';
+    // Use time actually served, not a presumed 30s sentence: swaps can shorten it.
+    const seated = this.engine.getSeatedSeconds(user);
+    if (seated < 0.9) return 'seated';
+    return seated < 4 ? 'handoff' : 'pack';
+  }
+
   private isPenaltyTakeoverAvailable(): boolean {
     if (this.engine.mode !== 'playing' || this.controlMode !== 'both') return false;
     if (this.penaltyBoxTakeoverJammerId !== null) return true;
@@ -1118,7 +1127,10 @@ export class RollerDerbyGame {
         : 0;
       this.sound.setSkateSpeed(speed);
 
-      if (this.formationOnlyDefense(activeUser)) {
+      const phase = this.penaltyDefensePhase(activeUser);
+      if (phase === 'reporting' || phase === 'seated') {
+        this.cameraRig.followToBox(dt, activeUser.position);
+      } else if (phase) {
         const focusS = this.engine.packValid ? this.engine.packS
           : this.getPenaltyTakeoverDefender()?.coords.s ?? this.engine.packS;
         const tangent = getTrackTangent(focusS);
@@ -1340,7 +1352,8 @@ export class RollerDerbyGame {
       !user.inBox &&
       !user.fouledOut;
 
-    const formationsOnly = this.formationOnlyDefense(user);
+    const penaltyDefensePhase = this.penaltyDefensePhase(user);
+    const formationsOnly = penaltyDefensePhase !== null;
     const penaltyTakeoverActive = formationsOnly || this.penaltyBoxTakeoverJammerId !== null;
     const penaltyTakeoverAvailable = this.isPenaltyTakeoverAvailable();
     const boxedJammer = this.penaltyBoxTakeoverJammerId !== null
@@ -1447,6 +1460,7 @@ export class RollerDerbyGame {
       controlMode: this.controlMode,
       penaltyTakeoverAvailable,
       penaltyTakeoverActive,
+      penaltyDefensePhase,
       boxedJammerTimeLeft,
       boxedJammerSeated,
     };

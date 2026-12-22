@@ -259,6 +259,7 @@ export class HudController {
   private readonly sbJamClockEl: HTMLDivElement;
   private readonly sbBoutClockEl: HTMLDivElement;
   private readonly statusPillsEl: HTMLDivElement;
+  private readonly defenseHandoffEl: HTMLDivElement;
 
   // Telemetry refs
   private readonly telNumberEl: HTMLSpanElement;
@@ -399,6 +400,11 @@ export class HudController {
         </div>
       </div>
       <div class="status-pills" data-sb="pills"></div>
+      <div class="defense-handoff hidden" role="status">
+        <strong>You're on defense</strong>
+        <div>Choose a formation with ${FORMATIONS.map((f) => `<kbd>${f.num}</kbd>`).join(' ')}</div>
+        <span>The pivot skates automatically. You’ll skate again on release.</span>
+      </div>
     `;
     this.hudLayerEl.appendChild(sbWrap);
 
@@ -417,6 +423,7 @@ export class HudController {
     this.sbJamClockEl = sbWrap.querySelector('[data-sb="jam-clock"]') as HTMLDivElement;
     this.sbBoutClockEl = sbWrap.querySelector('[data-sb="bout-clock"]') as HTMLDivElement;
     this.statusPillsEl = sbWrap.querySelector('[data-sb="pills"]') as HTMLDivElement;
+    this.defenseHandoffEl = sbWrap.querySelector('.defense-handoff') as HTMLDivElement;
 
     // Top-left Jammer Telemetry
     const leftCol = document.createElement('div');
@@ -1344,14 +1351,18 @@ export class HudController {
 
     // Status pills
     const pills: string[] = [];
-    const formationsOnly = snapshot.controlMode === 'offense' && snapshot.penaltyTakeoverActive;
+    const phase = snapshot.penaltyDefensePhase;
+    const formationsOnly = phase !== null;
+    const showHandoff = phase === 'seated' || phase === 'handoff';
+    this.defenseHandoffEl.classList.toggle('hidden', !showHandoff);
     this.hudLayerEl.classList.toggle('formations-only', formationsOnly);
     if (snapshot.penaltyTakeoverActive) {
       const boxStatus = snapshot.boxedJammerSeated
         ? `${snapshot.boxedJammerTimeLeft.toFixed(1)}s${snapshot.boxedJammerTimeLeft <= 10 ? ' — STAND!' : ''}`
         : 'REPORTING';
       const label = formationsOnly ? 'DEFENSE · 1–4 ONLY' : 'DEFENDING';
-      pills.push(`<span class="status-pill defense-takeover">${label} — JAMMER IN BOX (${boxStatus})</span>`);
+      const status = phase === 'reporting' ? 'SKATING TO PENALTY BOX' : `JAMMER IN BOX (${boxStatus})`;
+      pills.push(`<span class="status-pill defense-takeover">${label} — ${status}</span>`);
     }
     if (user.fouledOut) {
       pills.push('<span class="status-pill fouled-out">🚫 FOULED OUT</span>');
@@ -1467,7 +1478,8 @@ export class HudController {
     );
 
     // Radar pack label & camera label
-    this.radarPackTagEl.textContent = !rules.packValid ? 'NO PACK'
+    this.radarPackTagEl.textContent = phase === 'reporting' || phase === 'seated' ? 'PENALTY BOX'
+      : !rules.packValid ? 'NO PACK'
       : formationsOnly ? 'PACK VIEW' : snapshot.packAheadLabel || `${Math.abs(snapshot.packGapMeters).toFixed(0)}m`;
     this.radarCamChipEl.textContent = formationsOnly ? snapshot.cameraLabel : `${snapshot.cameraLabel} · R Recenter`;
 
@@ -1544,7 +1556,7 @@ export class HudController {
     }
 
     // Bench Coach Shoutout Banner
-    this.updateCoachCallout(snapshot.coachEnabled, snapshot.mode, snapshot.coachShoutout);
+    this.updateCoachCallout(snapshot.coachEnabled, snapshot.mode, showHandoff ? null : snapshot.coachShoutout);
 
     // Trick banner
     if (user.trickName && user.trickTimer > 0) {
@@ -1564,7 +1576,7 @@ export class HudController {
           ? { key: 'F', label: 'Star Pass to Pivot', tone: 'trick' as ToastTone, active: true }
           : null);
 
-    if (activePrompt && snapshot.mode === 'playing') {
+    if (activePrompt && snapshot.mode === 'playing' && !showHandoff) {
       const isTakeover = activePrompt.key === 'B';
       this.actionPromptEl.className = `action-prompt tone-${activePrompt.tone}${isTakeover ? ' clickable' : ''}`;
       if (isTakeover) {

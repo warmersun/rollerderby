@@ -332,6 +332,7 @@ export interface HudSnapshot {
   coachShoutout: CoachShoutout | null;
   penaltyTakeoverAvailable: boolean;
   penaltyTakeoverActive: boolean;
+  penaltyDefensePhase: 'reporting' | 'seated' | 'handoff' | 'pack' | null;
   boxedJammerTimeLeft: number;
   boxedJammerSeated: boolean;
 }

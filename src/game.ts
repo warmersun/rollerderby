@@ -1088,9 +1088,8 @@ export class RollerDerbyGame {
       // Smooth skater-vs-skater collisions (also route passive OOB/direction fouls to ref review)
       resolveSkaterCollisions(
         this.skaters,
-        (a, b, pt) => {
+        (a, b) => {
           if (a.identity.isUser || b.identity.isUser) {
-            this.particles.emitImpactSparks(pt, undefined, 0.45);
             this.sound.play('hit_light', 0.45);
             this.cameraRig.addShake(0.18);
           }

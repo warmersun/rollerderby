@@ -154,8 +154,6 @@ export class ParticleSystemImpl implements ParticleSystem {
   private readonly ringGeometry: THREE.RingGeometry;
   private readonly spritePool: SpriteSlot[] = [];
   private readonly ringPool: RingSlot[] = [];
-  private readonly upVec = new THREE.Vector3(0, 1, 0);
-  private readonly normalQuat = new THREE.Quaternion();
   private spriteCursor = 0;
   private ringCursor = 0;
 
@@ -221,6 +219,7 @@ export class ParticleSystemImpl implements ParticleSystem {
         blending: THREE.AdditiveBlending,
       });
       const mesh = new THREE.Mesh(this.ringGeometry, material);
+      mesh.rotation.x = -Math.PI * 0.5;
       mesh.visible = false;
       mesh.frustumCulled = false;
       this.group.add(mesh);
@@ -335,7 +334,6 @@ export class ParticleSystemImpl implements ParticleSystem {
     startScale: number;
     endScale: number;
     opacity?: number;
-    normal?: THREE.Vector3;
   }): void {
     const slot = this.acquireRing();
     slot.active = true;
@@ -350,14 +348,6 @@ export class ParticleSystemImpl implements ParticleSystem {
     slot.mesh.position.set(opts.x, opts.y, opts.z);
     slot.mesh.scale.setScalar(opts.startScale);
 
-    if (opts.normal && opts.normal.lengthSq() > 0.001) {
-      const n = opts.normal.clone().normalize();
-      this.normalQuat.setFromUnitVectors(this.upVec, n);
-      slot.mesh.quaternion.copy(this.normalQuat);
-      slot.mesh.rotateX(Math.PI * 0.5);
-    } else {
-      slot.mesh.rotation.set(-Math.PI * 0.5, 0, 0);
-    }
     slot.mesh.visible = true;
   }
 
@@ -401,58 +391,30 @@ export class ParticleSystemImpl implements ParticleSystem {
     normal?: THREE.Vector3,
     intensity = 1,
   ): void {
-    const k = Math.max(0.4, Math.min(2.0, intensity));
-    // Shockwave ring on impact plane
-    this.spawnRing({
-      x: position.x,
-      y: Math.max(0.08, position.y),
-      z: position.z,
-      color: k > 1.1 ? 0xfbbf24 : 0xffffff,
-      maxAge: 0.34,
-      startScale: 0.22,
-      endScale: 1.8 + k * 0.95,
-      opacity: Math.min(0.95, 0.75 + k * 0.15),
-      normal,
-    });
-
-    if (k > 1.05) {
-      this.spawnRing({
-        x: position.x,
-        y: 0.05,
-        z: position.z,
-        color: 0xf43f5e,
-        maxAge: 0.38,
-        startScale: 0.3,
-        endScale: 2.3 * k,
-        opacity: 0.65,
-      });
-    }
-
-    const sparkColors = [0xffffff, 0xfef08a, 0xfbbf24, 0xfb7185, 0x38bdf8];
-    const count = Math.round(10 + k * 10);
-    const nx = normal ? normal.x * 2.2 : 0;
-    const ny = normal ? Math.abs(normal.y) * 1.4 : 0.8;
-    const nz = normal ? normal.z * 2.2 : 0;
+    // Keep overlapping blocks readable: short, non-additive flecks at contact.
+    const heavy = intensity > 1;
+    const count = heavy ? 5 : 3;
+    const nx = normal?.x ?? 0;
+    const nz = normal?.z ?? 0;
 
     for (let i = 0; i < count; i++) {
       const theta = Math.random() * Math.PI * 2;
-      const spd = (2.8 + Math.random() * 4.2) * (0.75 + k * 0.35);
+      const spd = 1.5 + Math.random() * 1.5;
       this.spawnSprite({
-        tex: i % 4 === 0 ? 'star' : i % 2 === 0 ? 'streak' : 'spark',
+        tex: 'streak',
         x: position.x + (Math.random() - 0.5) * 0.2,
         y: position.y + (Math.random() - 0.5) * 0.2,
         z: position.z + (Math.random() - 0.5) * 0.2,
         vx: Math.cos(theta) * spd + nx,
-        vy: 1.4 + Math.random() * 3.1 * k + ny,
+        vy: 0.6 + Math.random() * 1.4,
         vz: Math.sin(theta) * spd + nz,
-        color: sparkColors[Math.floor(Math.random() * sparkColors.length)],
-        maxAge: 0.24 + Math.random() * 0.24,
-        startScale: 0.24 + Math.random() * 0.16 * k,
-        endScale: 0.03,
+        color: 0xfbbf24,
+        opacity: heavy ? 0.55 : 0.4,
+        maxAge: heavy ? 0.15 : 0.12,
+        startScale: heavy ? 0.18 : 0.14,
+        endScale: 0.02,
         gravity: 9.8,
         drag: 3.0,
-        additive: true,
-        stretchZ: i % 2 === 0,
       });
     }
   }

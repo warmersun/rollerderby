@@ -94,9 +94,12 @@ export class RollerDerbyGame {
   private comboTimer = 0;
   private hudThrottle = 0;
   private disposed = false;
+  private lastCameraPreset: CameraPreset = 'chase';
+  private readonly passiveFoulCooldowns = new Map<string, number>();
 
   private readonly onResize: () => void;
   private readonly onFirstGesture: () => void;
+  private readonly onKeyDown: (e: KeyboardEvent) => void;
 
   constructor(container: HTMLElement, hudRoot: HTMLElement) {
     this.container = container;
@@ -197,6 +200,23 @@ export class RollerDerbyGame {
     window.addEventListener('pointerdown', this.onFirstGesture, { once: true });
     window.addEventListener('keydown', this.onFirstGesture, { once: true });
 
+    this.onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.code === 'KeyT' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        this.handleToggleCoach();
+      }
+    };
+    window.addEventListener('keydown', this.onKeyDown);
+
+    this.lastCameraPreset = this.cameraRig.getPreset();
+    this.arena.setJumbotronVisible(this.lastCameraPreset !== 'overhead');
+
     this.exposeDebugApis();
 
     const user = this.getUserSkater();
@@ -238,11 +258,17 @@ export class RollerDerbyGame {
           inBox: false,
           boxTimer: 0,
           boxSeatIndex: 0,
-          returningFromBox: false,
+          canonicalRole: identity.role,
+          fouledOut: false,
+          boxQueued: false,
+          boxServedStart: 0,
+          outOfPlayTimer: 0,
+          outOfPlayWarned: false,
+          reverseTimer: 0,
+          reverseWarned: false,
           penaltiesCount: 0,
           lastPenalty: null,
           pose: 'idle',
-          poseTimer: 0,
           stumbleTimer: 0,
           hitFlashTimer: 0,
           evadeTimer: 0,
@@ -267,12 +293,10 @@ export class RollerDerbyGame {
           apexTakeoffS: 0,
           apexTakeoffUnwrappedS: 0,
           wentOverInfieldInAir: false,
-          lastSafeInBoundsS: 0,
           wasInBounds: true,
           prevYaw: Math.PI * 0.5,
           aiCooldown: 0.4 + Math.random() * 0.6,
           aiLateralBias: 0,
-          aiStrafeTimer: 0.5,
         });
       }
     };
@@ -289,10 +313,10 @@ export class RollerDerbyGame {
     this.refs = [];
 
     const kinds: Array<'inside_pack' | 'jam_ref'> = ['inside_pack', 'jam_ref'];
-    kinds.forEach((kind) => {
-      const rig = createRefereeRig();
-      const s = 4.6;
-      const lat = kind === 'inside_pack' ? -3.45 : 3.15;
+    kinds.forEach((kind, idx) => {
+      const rig = createRefereeRig(idx);
+      const s = kind === 'inside_pack' ? 4.6 : 2.6;
+      const lat = kind === 'inside_pack' ? -3.85 : -2.75;
       const pos = trackToWorld(s, lat);
       rig.group.position.set(pos.x, 0, pos.z);
       rig.group.rotation.set(0, Math.PI * 0.5, 0);
@@ -310,7 +334,32 @@ export class RollerDerbyGame {
     });
   }
 
-  private triggerRefSignal(signal: RefereeSignal, duration = 2.0): void {
+  private triggerRefSignal(signal: RefereeSignal, duration = 2.0, atPos?: THREE.Vector3): void {
+    if (this.refs.length === 0) return;
+    if (signal === 'lead') {
+      const jamRef = this.refs.find((r) => r.kind === 'jam_ref') ?? this.refs[0];
+      jamRef.signal = signal;
+      jamRef.signalTimer = duration;
+      return;
+    }
+    if (signal === 'penalty') {
+      let chosen = this.refs.find((r) => r.kind === 'inside_pack') ?? this.refs[0];
+      if (atPos) {
+        let bestDistSq = Infinity;
+        for (const ref of this.refs) {
+          const dx = ref.position.x - atPos.x;
+          const dz = ref.position.z - atPos.z;
+          const dSq = dx * dx + dz * dz;
+          if (dSq < bestDistSq) {
+            bestDistSq = dSq;
+            chosen = ref;
+          }
+        }
+      }
+      chosen.signal = signal;
+      chosen.signalTimer = duration;
+      return;
+    }
     for (const ref of this.refs) {
       ref.signal = signal;
       ref.signalTimer = duration;
@@ -491,6 +540,29 @@ export class RollerDerbyGame {
 
     this.applyControlModeToRoster(mode);
     this.ai.resetHomeAuto(mode);
+
+    if (this.engine.mode === 'playing' || this.engine.mode === 'pre_jam') {
+      const targetRole = mode === 'defense' ? 'pivot' : 'jammer';
+      const nextUser =
+        this.skaters.find((s) => s.team === 'home' && !s.fouledOut && s.identity.role === targetRole) ??
+        this.skaters.find((s) => s.team === 'home' && !s.fouledOut && s.canonicalRole === targetRole) ??
+        this.skaters.find((s) => s.team === 'home' && !s.fouledOut);
+
+      if (nextUser) {
+        for (const sk of this.skaters) {
+          const isSelected = sk.id === nextUser.id;
+          sk.identity.isUser = isSelected;
+          sk.rig.setUserRing(isSelected);
+        }
+        this.player.clearInputs();
+        this.hud.setRoster(this.roster);
+        this.hud.setControlMode(mode);
+        this.cameraRig.recenter(nextUser.position, nextUser.yaw);
+        this.pushHudSnapshot();
+        return;
+      }
+    }
+
     this.buildSkaterRigs();
     this.engine.lineupSkaters(this.skaters);
     this.hud.setRoster(this.roster);
@@ -499,6 +571,130 @@ export class RollerDerbyGame {
     const user = this.getUserSkater();
     this.cameraRig.reset(user.position, user.yaw);
     this.pushHudSnapshot();
+  }
+
+  private transferUserFromFouledOut(fouledSkater: SkaterEntity): void {
+    const replacement =
+      this.skaters.find(
+        (s) => s.team === 'home' && !s.fouledOut && s.id !== fouledSkater.id && s.identity.role === fouledSkater.identity.role,
+      ) ??
+      this.skaters.find(
+        (s) => s.team === 'home' && !s.fouledOut && s.id !== fouledSkater.id && !s.inBox,
+      ) ??
+      this.skaters.find((s) => s.team === 'home' && !s.fouledOut && s.id !== fouledSkater.id);
+
+    if (!replacement) {
+      this.hud.pushToast('FOULED OUT — No active Home skaters remaining!', 'penalty');
+      return;
+    }
+
+    for (const sk of this.skaters) {
+      const isNext = sk.id === replacement.id;
+      sk.identity.isUser = isNext;
+      sk.rig.setUserRing(isNext);
+    }
+    for (const r of this.roster.home.skaters) {
+      r.isUser = r.id === replacement.id;
+    }
+    this.player.clearInputs();
+    this.hud.setRoster(this.roster);
+    this.cameraRig.recenter(replacement.position, replacement.yaw);
+    this.hud.pushToast(
+      `FOULED OUT! Switched control to #${replacement.identity.number} ${replacement.identity.name} (${replacement.identity.role.toUpperCase()})`,
+      'warning',
+    );
+  }
+
+  private submitContactIncidentReview(
+    attacker: SkaterEntity,
+    target: SkaterEntity,
+    approachDot: number,
+    isHeavy: boolean,
+    opts?: { directionClockwise?: boolean; isOutOfPlay?: boolean },
+  ): void {
+    const targetName = target.identity.name;
+    this.ai.submitRefereeIncident(
+      {
+        incident_type: 'contact',
+        actor_team: attacker.team,
+        actor_role: attacker.identity.role,
+        actor_in_bounds: attacker.coords.inBounds,
+        actor_dist_outside_m: Number(attacker.coords.distOutside.toFixed(2)),
+        target_team: target.team,
+        approach_dot_into_back: Number(approachDot.toFixed(2)),
+        is_heavy_hit: isHeavy,
+        had_apex_takeoff: false,
+        skipped_opponents_infield: false,
+        direction_clockwise: opts?.directionClockwise,
+        is_out_of_play: opts?.isOutOfPlay,
+      },
+      {
+        packValid: this.engine.packValid,
+        packS: this.engine.packS,
+        packFrontS: this.engine.packFrontS,
+        packRearS: this.engine.packRearS,
+        jamClock: this.engine.jamClock,
+        leadTeam: this.engine.leadTeam,
+        skaters: this.skaters,
+      },
+      (verdict) => {
+        if (this.engine.mode !== 'playing' || attacker.inBox || attacker.fouledOut) return;
+        if (verdict.penaltyCall) {
+          const pen = this.engine.issuePenalty(attacker, this.skaters, verdict.penaltyCall);
+          this.handleRuleEvent({
+            ...pen,
+            message: `REF (Jev): ${pen.message}`,
+          });
+        } else if (verdict.isWarning && attacker.identity.isUser) {
+          this.hud.pushToast('REF (Jev): Watch the contact — close call!', 'warning');
+        } else if (isHeavy && attacker.identity.isUser) {
+          this.hud.pushToast(`REF (Jev): Clean check on ${targetName} — play on!`, 'trick');
+        }
+      },
+    );
+  }
+
+  private reviewSkaterLanding(actor: SkaterEntity): void {
+    const landRes = this.engine.evaluateUserLandingForReview(actor, this.skaters);
+    if (landRes?.kind === 'apex_jump') {
+      this.handleRuleEvent(landRes.event);
+    } else if (landRes?.kind === 'suspect_infield') {
+      this.ai.submitRefereeIncident(
+        {
+          incident_type: 'infield_landing',
+          actor_team: actor.team,
+          actor_role: actor.identity.role,
+          actor_in_bounds: actor.coords.inBounds,
+          actor_dist_outside_m: Number(actor.coords.distOutside.toFixed(2)),
+          target_team: null,
+          approach_dot_into_back: 0,
+          is_heavy_hit: false,
+          had_apex_takeoff: landRes.hadApexTakeoff,
+          skipped_opponents_infield: landRes.skippedOpponents,
+        },
+        {
+          packValid: this.engine.packValid,
+          packS: this.engine.packS,
+          packFrontS: this.engine.packFrontS,
+          packRearS: this.engine.packRearS,
+          jamClock: this.engine.jamClock,
+          leadTeam: this.engine.leadTeam,
+          skaters: this.skaters,
+        },
+        (verdict) => {
+          if (this.engine.mode !== 'playing' || actor.inBox || actor.fouledOut) return;
+          if (verdict.penaltyCall) {
+            const pen = this.engine.issuePenalty(actor, this.skaters, verdict.penaltyCall);
+            this.handleRuleEvent({
+              ...pen,
+              message: `REF (Jev): ${pen.message}`,
+            });
+          } else if (verdict.isWarning && actor.identity.isUser) {
+            this.hud.pushToast('REF (Jev): Watch the inner boundary — close cut!', 'warning');
+          }
+        },
+      );
+    }
   }
 
   private handleSelectFormationFromUi(formation: FormationId): void {
@@ -559,6 +755,17 @@ export class RollerDerbyGame {
     if (this.activeTrickTimer <= 0) this.activeTrickLabel = null;
     this.comboTimer = Math.max(0, this.comboTimer - dt);
     if (this.comboTimer <= 0) this.comboCount = 0;
+
+    for (const [key, remaining] of this.passiveFoulCooldowns) {
+      if (remaining - dt <= 0) this.passiveFoulCooldowns.delete(key);
+      else this.passiveFoulCooldowns.set(key, remaining - dt);
+    }
+
+    const activePreset = this.cameraRig.getPreset();
+    if (activePreset !== this.lastCameraPreset) {
+      this.lastCameraPreset = activePreset;
+      this.arena.setJumbotronVisible(activePreset !== 'overhead');
+    }
 
     const user = this.getUserSkater();
 
@@ -660,99 +867,21 @@ export class RollerDerbyGame {
           this.cameraRig.addShake(0.35);
         }
 
-        if (h.isHeavy || h.isBackBlock || h.isOobBlock) {
+        if (h.isHeavy || h.isBackBlock || h.isOobBlock || h.isDirectionFoul) {
           const dx = h.target.position.x - h.attacker.position.x;
           const dz = h.target.position.z - h.attacker.position.z;
           const d = Math.max(0.01, Math.hypot(dx, dz));
           const approachDot =
             (dx / d) * Math.sin(h.target.yaw) + (dz / d) * Math.cos(h.target.yaw);
-          const attacker = h.attacker;
-          const targetName = h.target.identity.name;
-          const isHeavy = h.isHeavy;
-
-          this.ai.submitRefereeIncident(
-            {
-              incident_type: 'contact',
-              actor_team: attacker.team,
-              actor_role: attacker.identity.role,
-              actor_in_bounds: attacker.coords.inBounds,
-              actor_dist_outside_m: Number(attacker.coords.distOutside.toFixed(2)),
-              target_team: h.target.team,
-              approach_dot_into_back: Number(approachDot.toFixed(2)),
-              is_heavy_hit: isHeavy,
-              had_apex_takeoff: false,
-              skipped_opponents_infield: false,
-            },
-            {
-              packValid: this.engine.packValid,
-              packS: this.engine.packS,
-              packFrontS: this.engine.packFrontS,
-              packRearS: this.engine.packRearS,
-              jamClock: this.engine.jamClock,
-              leadTeam: this.engine.leadTeam,
-              skaters: this.skaters,
-            },
-            (verdict) => {
-              if (this.engine.mode !== 'playing' || attacker.inBox) return;
-              if (verdict.penaltyCall) {
-                const pen = this.engine.issuePenalty(attacker, this.skaters, verdict.penaltyCall);
-                this.handleRuleEvent({
-                  ...pen,
-                  message: `REF (Jev): ${pen.message}`,
-                });
-              } else if (verdict.isWarning) {
-                this.hud.pushToast('REF (Jev): Watch the back — close call!', 'warning');
-              } else if (isHeavy) {
-                this.hud.pushToast(`REF (Jev): Clean check on ${targetName} — play on!`, 'trick');
-              }
-            },
-          );
+          this.submitContactIncidentReview(h.attacker, h.target, approachDot, h.isHeavy, {
+            directionClockwise: h.isDirectionFoul,
+          });
         }
       }
 
       // Evaluate Apex Jump vs suspect Cut Track landing (Referee Jev reviews suspect infield landings)
       if (pRes.justLanded) {
-        const landRes = this.engine.evaluateUserLandingForReview(user, this.skaters);
-        if (landRes?.kind === 'apex_jump') {
-          this.handleRuleEvent(landRes.event);
-        } else if (landRes?.kind === 'suspect_infield') {
-          const actor = user;
-          this.ai.submitRefereeIncident(
-            {
-              incident_type: 'infield_landing',
-              actor_team: actor.team,
-              actor_role: actor.identity.role,
-              actor_in_bounds: actor.coords.inBounds,
-              actor_dist_outside_m: Number(actor.coords.distOutside.toFixed(2)),
-              target_team: null,
-              approach_dot_into_back: 0,
-              is_heavy_hit: false,
-              had_apex_takeoff: landRes.hadApexTakeoff,
-              skipped_opponents_infield: landRes.skippedOpponents,
-            },
-            {
-              packValid: this.engine.packValid,
-              packS: this.engine.packS,
-              packFrontS: this.engine.packFrontS,
-              packRearS: this.engine.packRearS,
-              jamClock: this.engine.jamClock,
-              leadTeam: this.engine.leadTeam,
-              skaters: this.skaters,
-            },
-            (verdict) => {
-              if (this.engine.mode !== 'playing' || actor.inBox) return;
-              if (verdict.penaltyCall) {
-                const pen = this.engine.issuePenalty(actor, this.skaters, verdict.penaltyCall);
-                this.handleRuleEvent({
-                  ...pen,
-                  message: `REF (Jev): ${pen.message}`,
-                });
-              } else if (verdict.isWarning) {
-                this.hud.pushToast('REF (Jev): Watch the inner boundary — close cut!', 'warning');
-              }
-            },
-          );
-        }
+        this.reviewSkaterLanding(user);
       }
 
       // Update AI pack, Jev Away Jammer, and 2 Jev-guided Zebra Refs
@@ -798,42 +927,15 @@ export class RollerDerbyGame {
           this.hud.triggerHitFlash();
           this.cameraRig.addShake(0.45);
         }
-        if (h.isBackBlock || h.isOobBlock) {
-          const attacker = h.attacker;
-          this.ai.submitRefereeIncident(
-            {
-              incident_type: 'contact',
-              actor_team: attacker.team,
-              actor_role: attacker.identity.role,
-              actor_in_bounds: attacker.coords.inBounds,
-              actor_dist_outside_m: Number(attacker.coords.distOutside.toFixed(2)),
-              target_team: h.target.team,
-              approach_dot_into_back: Number(h.approachDotIntoBack.toFixed(2)),
-              is_heavy_hit: h.isHeavy,
-              had_apex_takeoff: false,
-              skipped_opponents_infield: false,
-            },
-            {
-              packValid: this.engine.packValid,
-              packS: this.engine.packS,
-              packFrontS: this.engine.packFrontS,
-              packRearS: this.engine.packRearS,
-              jamClock: this.engine.jamClock,
-              leadTeam: this.engine.leadTeam,
-              skaters: this.skaters,
-            },
-            (verdict) => {
-              if (this.engine.mode !== 'playing' || attacker.inBox) return;
-              if (verdict.penaltyCall) {
-                const pen = this.engine.issuePenalty(attacker, this.skaters, verdict.penaltyCall);
-                this.handleRuleEvent({
-                  ...pen,
-                  message: `REF (Jev): ${pen.message}`,
-                });
-              }
-            },
-          );
+        if (h.isHeavy || h.isBackBlock || h.isOobBlock || h.isDirectionFoul) {
+          this.submitContactIncidentReview(h.attacker, h.target, h.approachDotIntoBack, h.isHeavy, {
+            directionClockwise: h.isDirectionFoul,
+          });
         }
+      }
+
+      for (const landed of aiRes.aiLandings) {
+        this.reviewSkaterLanding(landed);
       }
 
       if (aiRes.awayCallOffRequested && this.engine.leadTeam === 'away') {
@@ -842,14 +944,26 @@ export class RollerDerbyGame {
         this.finishJam('calloff');
       }
 
-      // Smooth skater-vs-skater collisions
-      resolveSkaterCollisions(this.skaters, (a, b, pt) => {
-        if (a.identity.isUser || b.identity.isUser) {
-          this.particles.emitImpactSparks(pt, undefined, 0.45);
-          this.sound.play('hit_light', 0.45);
-          this.cameraRig.addShake(0.18);
-        }
-      });
+      // Smooth skater-vs-skater collisions (also route passive OOB/direction fouls to ref review)
+      resolveSkaterCollisions(
+        this.skaters,
+        (a, b, pt) => {
+          if (a.identity.isUser || b.identity.isUser) {
+            this.particles.emitImpactSparks(pt, undefined, 0.45);
+            this.sound.play('hit_light', 0.45);
+            this.cameraRig.addShake(0.18);
+          }
+        },
+        (attacker, target, kind) => {
+          if (this.engine.mode !== 'playing' || attacker.inBox || attacker.fouledOut) return;
+          const cdKey = `${attacker.id}:${kind}`;
+          if (this.passiveFoulCooldowns.has(cdKey)) return;
+          this.passiveFoulCooldowns.set(cdKey, 2.5);
+          this.submitContactIncidentReview(attacker, target, 0, false, {
+            directionClockwise: kind === 'direction',
+          });
+        },
+      );
 
       // Step WFTDA rules, Lead Jammer, Scoring Passes & clocks
       const ruleEvents = this.engine.step(dt, this.skaters);
@@ -964,22 +1078,29 @@ export class RollerDerbyGame {
       case 'penalty':
       case 'foul_out':
         this.sound.play('whistle_penalty', 1.15);
-        this.triggerRefSignal('penalty', 2.6);
+        this.triggerRefSignal('penalty', 2.6, ev.skater?.position);
         this.cameraRig.addShake(0.5);
         this.hud.pushToast(ev.message, 'penalty');
         if (ev.skater?.identity.isUser) {
           this.hud.triggerHitFlash();
         }
         if (ev.penalty === 'cut_track' && ev.skater && this.engine.mode === 'playing') {
-          this.ai.reportCutTrackToRefJev(ev.skater, 1, {
-            packValid: this.engine.packValid,
-            packS: this.engine.packS,
-            packFrontS: this.engine.packFrontS,
-            packRearS: this.engine.packRearS,
-            jamClock: this.engine.jamClock,
-            leadTeam: this.engine.leadTeam,
-            skaters: this.skaters,
-          });
+          this.ai.reportCutTrackToRefJev(
+            ev.skater,
+            ev.penaltyCountPassed ?? Math.max(1, ev.skater.jamPenaltiesCount),
+            {
+              packValid: this.engine.packValid,
+              packS: this.engine.packS,
+              packFrontS: this.engine.packFrontS,
+              packRearS: this.engine.packRearS,
+              jamClock: this.engine.jamClock,
+              leadTeam: this.engine.leadTeam,
+              skaters: this.skaters,
+            },
+          );
+        }
+        if (ev.kind === 'foul_out' && ev.skater?.identity.isUser) {
+          this.transferUserFromFouledOut(ev.skater);
         }
         break;
       case 'box_release':
@@ -1044,7 +1165,13 @@ export class RollerDerbyGame {
     rules.awayPenaltiesInBox = this.skaters.filter((s) => s.team === 'away' && s.inBox).length;
 
     const starPassReady = this.engine.canStarPass(this.skaters);
-    const callOffReady = this.engine.mode === 'playing' && this.engine.leadTeam === 'home' && !user.inBox;
+    const callOffReady =
+      this.engine.mode === 'playing' &&
+      this.controlMode !== 'defense' &&
+      user.identity.role === 'jammer' &&
+      this.engine.leadTeam === 'home' &&
+      !user.inBox &&
+      !user.fouledOut;
 
     const prompts: ActionPrompt[] = [];
     if (callOffReady) {
@@ -1101,9 +1228,21 @@ export class RollerDerbyGame {
         trickName: this.activeTrickLabel,
         trickTimer: this.activeTrickTimer,
         formation: this.engine.homeFormation,
+        penaltiesCount: user.penaltiesCount,
+        fouledOut: user.fouledOut,
+        penaltySeated: user.inBox && user.pose === 'box',
+        outOfPlayWarning: user.outOfPlayWarned,
+        directionWarning: user.reverseWarned,
       },
       cooldowns: this.player.getCooldowns(user, callOffReady, starPassReady),
       radar,
+      radarReferees: this.refs.map((r) => ({
+        id: r.kind,
+        role: r.kind === 'jam_ref' ? 'jam_ref' : 'pack_ref',
+        x: r.position.x,
+        z: r.position.z,
+        yaw: r.yaw,
+      })),
       homePalette: this.roster.home.palette,
       awayPalette: this.roster.away.palette,
       prompts,
@@ -1204,6 +1343,8 @@ export class RollerDerbyGame {
       },
       setCameraPreset: (preset: CameraPreset) => {
         this.cameraRig.setPreset(preset);
+        this.lastCameraPreset = preset;
+        this.arena.setJumbotronVisible(preset !== 'overhead');
       },
       getTrackInfo: () => ({
         length: TRACK_LENGTH,
@@ -1264,6 +1405,7 @@ export class RollerDerbyGame {
     window.removeEventListener('resize', this.onResize);
     window.removeEventListener('pointerdown', this.onFirstGesture);
     window.removeEventListener('keydown', this.onFirstGesture);
+    window.removeEventListener('keydown', this.onKeyDown);
 
     this.ai.dispose();
     this.player.dispose();

@@ -60,10 +60,18 @@ const CONTROLS_LIST: ReadonlyArray<{ key: string; desc: string }> = [
 ];
 
 function formatClock(seconds: number): string {
-  const clamped = Math.max(0, Math.floor(seconds));
+  const clamped = Math.max(0, Math.ceil(seconds));
   const mins = Math.floor(clamped / 60);
   const secs = clamped % 60;
   return `${mins}:${secs.toString().padStart(2, '0')}`;
+}
+
+function formatJamClock(seconds: number): string {
+  const clamped = Math.max(0, seconds);
+  if (clamped < 10 && clamped > 0) {
+    return clamped.toFixed(1);
+  }
+  return formatClock(clamped);
 }
 
 function roleIcon(role: SkaterRole): string {
@@ -213,7 +221,7 @@ export class HudController {
   private currentFormation: FormationId = 'wall';
   private currentControlMode: ControlMode = 'both';
   private lastCoachSeq = -1;
-  private userFouls = 0;
+  private lastPenaltiesCount = 0;
   private wasInBox = false;
   private lastPenaltyMarker: string | null = null;
   private hitFlashTimer = 0;
@@ -264,6 +272,7 @@ export class HudController {
   private readonly formationBtns: Map<FormationId, HTMLButtonElement>;
 
   // Right column & Radar
+  private readonly coachHudBtn: HTMLButtonElement;
   private readonly muteBtn: HTMLButtonElement;
   private readonly drawerToggleBtn: HTMLButtonElement;
   private readonly hudResetBtn: HTMLButtonElement;
@@ -501,6 +510,7 @@ export class HudController {
     rightCol.className = 'hud-right';
     rightCol.innerHTML = `
       <div class="hud-actions">
+        <button type="button" class="icon-btn coach-toggle-btn" data-action="hud-coach" title="Toggle Bench Coach (T)">[T] Coach: OFF</button>
         <button type="button" class="icon-btn" data-action="mute" title="Toggle Sound">🔊 Sound</button>
         <button type="button" class="icon-btn" data-action="drawer" title="Roster & Controls">☰ Roster</button>
         <button type="button" class="icon-btn" data-action="hud-reset" title="Reset Bout">↺ Reset</button>
@@ -544,6 +554,7 @@ export class HudController {
     `;
     this.hudLayerEl.appendChild(rightCol);
 
+    this.coachHudBtn = rightCol.querySelector('[data-action="hud-coach"]') as HTMLButtonElement;
     this.muteBtn = rightCol.querySelector('[data-action="mute"]') as HTMLButtonElement;
     this.drawerToggleBtn = rightCol.querySelector('[data-action="drawer"]') as HTMLButtonElement;
     this.hudResetBtn = rightCol.querySelector('[data-action="hud-reset"]') as HTMLButtonElement;
@@ -586,7 +597,7 @@ export class HudController {
     this.coachDetailEl = this.coachCalloutEl.querySelector('[data-coach="detail"]') as HTMLDivElement;
 
     const radarCanvas = rightCol.querySelector('.radar-canvas') as HTMLCanvasElement;
-    this.radar = new RadarRenderer(radarCanvas, 392, 260);
+    this.radar = new RadarRenderer(radarCanvas, 290, 192);
 
     // Quick Roster & Controls Drawer
     this.quickDrawerEl = document.createElement('div');
@@ -652,8 +663,8 @@ export class HudController {
             <ellipse cx="40" cy="34" rx="34" ry="26" stroke="#7dd3fc" stroke-width="2.2" stroke-opacity="0.7" fill="rgba(15,23,42,0.72)"/>
             <ellipse cx="40" cy="34" rx="25" ry="18" stroke="#f8fafc" stroke-width="1.4" stroke-dasharray="4 3" stroke-opacity="0.45"/>
             <path d="M40 7L47.2 22.8L64.5 24.8L51.6 36.6L55.1 53.5L40 45L24.9 53.5L28.4 36.6L15.5 24.8L32.8 22.8L40 7Z" fill="url(#rdStarGrad)" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/>
-            <circle cx="29" cy="59" r="4.2" fill="#22d3ee" stroke="#0b1220" stroke-width="1.5"/>
-            <circle cx="51" cy="59" r="4.2" fill="#fb7185" stroke="#0b1220" stroke-width="1.5"/>
+            <circle cx="29" cy="59" r="4.2" fill="#e11d48" stroke="#0b1220" stroke-width="1.5"/>
+            <circle cx="51" cy="59" r="4.2" fill="#0284c7" stroke="#0b1220" stroke-width="1.5"/>
           </svg>
         </div>
         <div class="title-eyebrow">WFTDA Flat Track Derby</div>
@@ -681,7 +692,7 @@ export class HudController {
               type="text"
               class="derby-input num-input"
               data-input="jammer-num"
-              maxlength="3"
+              maxlength="4"
               placeholder="42"
               autocomplete="off"
               inputmode="numeric"
@@ -750,7 +761,7 @@ export class HudController {
     };
     const emitIdentity = () => {
       const name = this.jammerNameInput.value;
-      const num = this.jammerNumInput.value.replace(/[^0-9A-Za-z]/g, '').slice(0, 3);
+      const num = this.jammerNumInput.value.replace(/[^0-9A-Za-z]/g, '').slice(0, 4);
       if (num !== this.jammerNumInput.value) {
         this.jammerNumInput.value = num;
       }
@@ -810,6 +821,11 @@ export class HudController {
       this.setCoachEnabled(nextCoach);
     });
 
+    listen(this.coachHudBtn, 'click', () => {
+      const nextCoach = this.callbacks.onToggleCoach();
+      this.setCoachEnabled(nextCoach);
+    });
+
     listen(this.muteBtn, 'click', () => {
       const nextMuted = this.callbacks.onToggleMute();
       this.setMuted(nextMuted);
@@ -834,7 +850,7 @@ export class HudController {
 
   private resetInternalStats(): void {
     this.jamHistory = [];
-    this.userFouls = 0;
+    this.lastPenaltiesCount = 0;
     this.wasInBox = false;
     this.lastPenaltyMarker = null;
     this.hitFlashTimer = 0;
@@ -885,8 +901,9 @@ export class HudController {
         <span class="radar-legend-item"><i class="radar-dot" style="background:${awayColor}"></i>${escapeHtml(awayShort)}</span>
       </span>
       <span class="radar-legend-group">
-        <span class="radar-legend-item"><span class="radar-symbol star">★</span>Jam</span>
+        <span class="radar-legend-item"><span class="radar-symbol star" title="Team color star; gold outline = Lead">★</span>Jam</span>
         <span class="radar-legend-item"><span class="radar-symbol">≡</span>Pvt</span>
+        <span class="radar-legend-item"><i class="radar-ref-diamond"></i>Ref</span>
       </span>
     `;
   }
@@ -983,8 +1000,8 @@ export class HudController {
 
     const homeName = this.roster?.home.shortName ?? 'HOME';
     const awayName = this.roster?.away.shortName ?? 'AWAY';
-    const homeColor = this.roster?.home.palette.primary ?? '#22d3ee';
-    const awayColor = this.roster?.away.palette.primary ?? '#fb7185';
+    const homeColor = this.roster?.home.palette.primary ?? '#e11d48';
+    const awayColor = this.roster?.away.palette.primary ?? '#0284c7';
     const leadLabel =
       summary.leadTeam === 'home'
         ? `★ Lead: ${homeName}`
@@ -1095,8 +1112,8 @@ export class HudController {
       awayPenalties: hist.reduce((sum, j) => sum + j.awayPenalties, 0),
     };
 
-    const homeColor = this.roster?.home.palette.primary ?? '#22d3ee';
-    const awayColor = this.roster?.away.palette.primary ?? '#fb7185';
+    const homeColor = this.roster?.home.palette.primary ?? '#e11d48';
+    const awayColor = this.roster?.away.palette.primary ?? '#0284c7';
     const heading =
       bout.winner === 'home'
         ? `${bout.homeName} Win!`
@@ -1169,6 +1186,8 @@ export class HudController {
         btn.textContent = label;
         btn.classList.toggle('active', enabled);
       });
+    this.coachHudBtn.textContent = enabled ? '[T] Coach: ON' : '[T] Coach: OFF';
+    this.coachHudBtn.classList.toggle('active', enabled);
     if (!enabled) {
       this.coachCalloutEl.classList.add('hidden');
       this.lastCoachSeq = -1;
@@ -1263,21 +1282,13 @@ export class HudController {
       this.setControlMode(snapshot.controlMode);
     }
 
-    // Track user foul rising edge
-    if (snapshot.user.inPenaltyBox && !this.wasInBox) {
-      this.userFouls = Math.min(MAX_FOULS, this.userFouls + 1);
+    // Flash screen edge when user penalty count increases or entering box
+    const penaltiesCount = snapshot.user.penaltiesCount;
+    if (penaltiesCount > this.lastPenaltiesCount || (snapshot.user.inPenaltyBox && !this.wasInBox)) {
       this.hitFlashTimer = Math.max(this.hitFlashTimer, 0.25);
     }
+    this.lastPenaltiesCount = penaltiesCount;
     this.wasInBox = snapshot.user.inPenaltyBox;
-    if (
-      snapshot.bout.period === 1 &&
-      snapshot.bout.jamNumber === 1 &&
-      snapshot.bout.homeScore === 0 &&
-      snapshot.bout.awayScore === 0 &&
-      snapshot.rules.jamClock >= snapshot.rules.jamDuration - 0.1
-    ) {
-      this.userFouls = 0;
-    }
 
     // Update pre-jam countdown smoothly
     if (snapshot.mode === 'pre_jam') {
@@ -1306,22 +1317,38 @@ export class HudController {
 
     this.sbPeriodEl.textContent = `P${rules.period}`;
     this.sbJamNumEl.textContent = `JAM ${rules.jamNumber}`;
-    this.sbJamClockEl.textContent = formatClock(rules.jamClock);
+    this.sbJamClockEl.textContent = formatJamClock(rules.jamClock);
     this.sbJamClockEl.classList.toggle('urgent', rules.jamClock <= 15 && snapshot.mode === 'playing');
     this.sbBoutClockEl.textContent = `BOUT ${formatClock(rules.boutClock)}`;
 
     // Status pills
     const pills: string[] = [];
-    if (user.inPenaltyBox) {
-      pills.push(
-        `<span class="status-pill penalty-box">⚠ PENALTY BOX — ${user.penaltyTimeLeft.toFixed(1)}s</span>`,
-      );
-    } else if (!user.inBounds && !user.isAirborne && snapshot.mode === 'playing') {
-      pills.push('<span class="status-pill oob-warning">⚠ OUT OF BOUNDS — RE-ENTER BEHIND PACK</span>');
-    } else if (user.isLead) {
-      pills.push('<span class="status-pill lead">★ LEAD JAMMER — PRESS C TO CALL OFF</span>');
-    } else if (!rules.initialTripDone[user.team] && snapshot.mode === 'playing') {
-      pills.push('<span class="status-pill initial">INITIAL PASS</span>');
+    if (user.fouledOut) {
+      pills.push('<span class="status-pill fouled-out">🚫 FOULED OUT</span>');
+    } else if (user.inPenaltyBox) {
+      if (!user.penaltySeated) {
+        pills.push('<span class="status-pill penalty-box">⚠ REPORT TO PENALTY BOX</span>');
+      } else {
+        const standTag = user.penaltyTimeLeft <= 10 ? ' — STAND!' : '';
+        pills.push(
+          `<span class="status-pill penalty-box">⚠ PENALTY BOX — ${user.penaltyTimeLeft.toFixed(1)}s${standTag}</span>`,
+        );
+      }
+    } else if (snapshot.mode === 'playing') {
+      if (user.directionWarning) {
+        pills.push('<span class="status-pill direction-warning">⚠ WRONG DIRECTION!</span>');
+      }
+      if (user.outOfPlayWarning) {
+        pills.push('<span class="status-pill oop-warning">⚠ OUT OF PLAY — RETURN!</span>');
+      }
+      if (!user.inBounds && !user.isAirborne) {
+        pills.push('<span class="status-pill oob-warning">⚠ OUT OF BOUNDS — RE-ENTER BEHIND PACK</span>');
+      }
+      if (user.isLead) {
+        pills.push('<span class="status-pill lead">★ LEAD JAMMER — PRESS C TO CALL OFF</span>');
+      } else if (user.role === 'jammer' && !rules.initialTripDone[user.team]) {
+        pills.push('<span class="status-pill initial">INITIAL PASS</span>');
+      }
     }
     if (rules.powerJamTeam !== null) {
       const pjName = rules.powerJamTeam === 'home' ? bout.homeShort : bout.awayShort;
@@ -1335,7 +1362,7 @@ export class HudController {
     }
     this.statusPillsEl.innerHTML = pills.join('');
 
-    // Jammer telemetry
+    // Skater telemetry
     this.telNumberEl.textContent = `#${user.number}`;
     this.telNameEl.textContent = user.name;
     this.telRoleEl.textContent = user.isLead
@@ -1349,10 +1376,17 @@ export class HudController {
     this.telStaminaFillEl.classList.toggle('low', staminaPct < 26);
 
     this.telSpeedEl.textContent = `${Math.round(snapshot.speedKph)} km/h`;
-    this.telTripEl.textContent = user.scoringTrip === 0 ? 'INIT' : `T${user.scoringTrip}`;
-    this.telFoulsEl.textContent = `${this.userFouls}/${MAX_FOULS}`;
-    this.telFoulsEl.classList.toggle('warn', this.userFouls >= 4 && this.userFouls < 6);
-    this.telFoulsEl.classList.toggle('danger', this.userFouls >= 6);
+    this.telTripEl.textContent =
+      user.role !== 'jammer'
+        ? user.role === 'pivot'
+          ? 'PIVOT'
+          : 'PACK'
+        : user.scoringTrip === 0
+          ? 'INIT'
+          : `T${user.scoringTrip}`;
+    this.telFoulsEl.textContent = user.fouledOut ? 'FOULED OUT' : `${penaltiesCount}/${MAX_FOULS}`;
+    this.telFoulsEl.classList.toggle('warn', !user.fouledOut && penaltiesCount >= 4 && penaltiesCount < 6);
+    this.telFoulsEl.classList.toggle('danger', user.fouledOut || penaltiesCount >= 6);
 
     // Trick readiness chips
     this.updateCooldownChip('juke', cooldowns.juke, cooldowns.jukeMax);
@@ -1402,6 +1436,7 @@ export class HudController {
     // Render WFTDA oval radar
     this.radar.update({
       blips: snapshot.radar,
+      referees: snapshot.radarReferees,
       homePalette: snapshot.homePalette,
       awayPalette: snapshot.awayPalette,
       packFrontS: rules.packFrontS,

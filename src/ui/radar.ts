@@ -9,8 +9,17 @@ import {
 } from '../track/geometry';
 import type { PenaltyBoxSeat, RadarBlip, TeamPalette } from '../types';
 
+export interface RadarRefereeBlip {
+  id: string;
+  role: 'jam_ref' | 'pack_ref';
+  x: number;
+  z: number;
+  yaw: number;
+}
+
 export interface RadarRenderParams {
   blips: RadarBlip[];
+  referees?: RadarRefereeBlip[];
   homePalette: TeamPalette;
   awayPalette: TeamPalette;
   packFrontS: number;
@@ -31,8 +40,8 @@ interface Segment2 {
   b: Pt2;
 }
 
-const DEFAULT_WIDTH = 392;
-const DEFAULT_HEIGHT = 260;
+const DEFAULT_WIDTH = 290;
+const DEFAULT_HEIGHT = 192;
 
 export class RadarRenderer {
   private readonly canvas: HTMLCanvasElement;
@@ -174,6 +183,9 @@ export class RadarRenderer {
 
     this.drawTrackLinesAndMarkers(ctx, params.homeShort, params.awayShort);
     this.drawDirectionArrows(ctx);
+    if (params.referees && params.referees.length > 0) {
+      this.drawReferees(ctx, params.referees);
+    }
     this.drawBlips(ctx, params.blips, params.homePalette, params.awayPalette, params.time);
 
     ctx.restore();
@@ -435,6 +447,50 @@ export class RadarRenderer {
       ctx.restore();
     }
     ctx.restore();
+  }
+
+  private drawReferees(
+    ctx: CanvasRenderingContext2D,
+    referees: RadarRefereeBlip[],
+  ): void {
+    for (const ref of referees) {
+      const px = this.toCanvasX(ref.x);
+      const py = this.toCanvasY(ref.z);
+      const r = ref.role === 'jam_ref' ? 5.8 : 5.4;
+
+      ctx.save();
+      // Heading indicator tick (Three.js +Z forward => (sin(yaw), cos(yaw)))
+      const fx = Math.sin(ref.yaw);
+      const fz = Math.cos(ref.yaw);
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.lineTo(px + fx * (r + 4.2), py + fz * (r + 4.2));
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+
+      // Zebra-striped diamond body
+      ctx.beginPath();
+      ctx.moveTo(px, py - r);
+      ctx.lineTo(px + r, py);
+      ctx.lineTo(px, py + r);
+      ctx.lineTo(px - r, py);
+      ctx.closePath();
+      ctx.save();
+      ctx.clip();
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(px - r, py - r, r * 2, r * 2);
+      ctx.fillStyle = '#f8fafc';
+      for (let s = -r; s <= r; s += 3.2) {
+        ctx.fillRect(px + s, py - r, 1.5, r * 2);
+      }
+      ctx.restore();
+
+      ctx.strokeStyle = ref.role === 'jam_ref' ? '#fde047' : '#ffffff';
+      ctx.lineWidth = 1.35;
+      ctx.stroke();
+      ctx.restore();
+    }
   }
 
   private drawBlips(

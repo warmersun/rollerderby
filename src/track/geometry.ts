@@ -79,7 +79,7 @@ export const TRACK_CONSTANTS = {
   FLOOR_HALF_X,
   FLOOR_HALF_Z,
   HASH_INTERVAL: 10 * FT_TO_M, // 3.048 m
-  PACK_PROXIMITY_M: 20 * FT_TO_M, // 6.096 m
+  PACK_PROXIMITY_M: 10 * FT_TO_M, // 3.048 m (WFTDA: pack = blockers within 10 ft)
   ENGAGEMENT_ZONE_BACK_M: 20 * FT_TO_M, // 6.096 m
   ENGAGEMENT_ZONE_FRONT_M: 20 * FT_TO_M, // 6.096 m
 } as const;
@@ -109,6 +109,17 @@ function uToS(u: number): number {
  * Exact outer radius from inner turn center along unit ray (cos θ, sin θ).
  * Right turn outer center is shifted (0, -OUTER_OFFSET); left turn is (0, +OUTER_OFFSET).
  */
+/**
+ * Outer boundary distance from the inside line along a straightaway, t ∈ [0,1] from turn exit (15 ft)
+ * to next turn entrance (13 ft). Cubic smoothstep keeps exact WFTDA widths at both ends and gives
+ * dz/dx = 0 at the endpoints, matching the outer-turn arcs' horizontal tangents (C0 + C1 continuous).
+ */
+function straightOuterMag(t: number): number {
+  const tc = Math.max(0, Math.min(1, t));
+  const k = tc * tc * (3 - 2 * tc);
+  return (R_OUT + OUTER_OFFSET) * (1 - k) + (R_OUT - OUTER_OFFSET) * k;
+}
+
 function turnOuterRadius(theta: number, outerOffsetZ: number): number {
   const ud = Math.sin(theta) * outerOffsetZ;
   return ud + Math.sqrt(Math.max(0, ud * ud + R_OUT * R_OUT - OUTER_OFFSET * OUTER_OFFSET));
@@ -136,7 +147,7 @@ function sampleRawU(uRaw: number): RawFrame {
     // Bottom straightaway (+Z), moving +X
     const t = u / STRAIGHT_LENGTH; // 0 at left exit, 1 at right entrance
     const x = -HALF_STRAIGHT + u;
-    const zOut = (R_OUT + OUTER_OFFSET) * (1 - t) + (R_OUT - OUTER_OFFSET) * t;
+    const zOut = straightOuterMag(t);
     return {
       innerX: x,
       innerZ: R_IN,
@@ -182,7 +193,7 @@ function sampleRawU(uRaw: number): RawFrame {
     const localU = u - U_TOP_STRAIGHT_START;
     const t = localU / STRAIGHT_LENGTH; // 0 at right exit, 1 at left entrance
     const x = HALF_STRAIGHT - localU;
-    const zOutMag = (R_OUT + OUTER_OFFSET) * (1 - t) + (R_OUT - OUTER_OFFSET) * t;
+    const zOutMag = straightOuterMag(t);
     return {
       innerX: x,
       innerZ: -R_IN,
@@ -304,14 +315,14 @@ export function worldToTrackCoords(x: number, z: number): TrackCoords {
     const t = localU / STRAIGHT_LENGTH;
     u = localU;
     r = z;
-    rOut = (R_OUT + OUTER_OFFSET) * (1 - t) + (R_OUT - OUTER_OFFSET) * t;
+    rOut = straightOuterMag(t);
   } else {
     // Top straightaway (-Z), moving -X
     const localU = HALF_STRAIGHT - x;
     const t = localU / STRAIGHT_LENGTH;
     u = U_TOP_STRAIGHT_START + localU;
     r = -z;
-    rOut = (R_OUT + OUTER_OFFSET) * (1 - t) + (R_OUT - OUTER_OFFSET) * t;
+    rOut = straightOuterMag(t);
   }
 
   const width = rOut - rIn;
@@ -376,4 +387,12 @@ export function getPenaltyBoxSeats(team?: TeamSide): PenaltyBoxSeat[] {
     { index: 2, team: 'away', position: new THREE.Vector3(3.0, 0, zSeat), yaw: 0 },
   ];
   return team ? seats.filter((seat) => seat.team === team) : seats;
+}
+
+
+/** Penalty box footprint (outside the top straightaway, -Z). Active skaters must not skate into it. */
+export const PENALTY_BOX_ZONE = { minX: -4.4, maxX: 4.4, maxZ: -8.8 } as const;
+
+export function isInsidePenaltyBoxZone(x: number, z: number): boolean {
+  return x >= PENALTY_BOX_ZONE.minX && x <= PENALTY_BOX_ZONE.maxX && z <= PENALTY_BOX_ZONE.maxZ;
 }

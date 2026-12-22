@@ -21,7 +21,15 @@ export const JEV_THRESHOLDS = {
 
 export type AwayLaneOption = 'inside_apex' | 'middle_seam' | 'outside_rail';
 export type AwayManeuverOption = 'sprint_straight' | 'slice_juke' | 'mohawk_spin' | 'apex_jump';
-export type FoulCategoryOption = 'back_block' | 'cut_track' | 'oob_block' | 'legal_play';
+export type FoulCategoryOption =
+  | 'back_block'
+  | 'cut_track'
+  | 'oob_block'
+  | 'multiplayer'
+  | 'out_of_play'
+  | 'direction'
+  | 'failure_to_reform'
+  | 'legal_play';
 export type RefWatchFocusOption = 'home_jammer' | 'away_jammer' | 'pack_front' | 'pack_rear';
 
 export const AWAY_LANE_OFFSETS_M: Record<AwayLaneOption, number> = {
@@ -269,6 +277,8 @@ export interface RefereeIncidentDetails {
   had_apex_takeoff: boolean;
   skipped_opponents_infield: boolean;
   skaters_passed_while_oob?: number;
+  direction_clockwise?: boolean;
+  is_out_of_play?: boolean;
 }
 
 export interface RefereeJevState {
@@ -294,8 +304,8 @@ export const REFEREE_QUESTIONS = {
     instructions:
       'If `review_kind` is `incident`, does `incident` describe an illegal WFTDA roller derby penalty foul that warrants sending the skater to the penalty box?',
     criteria: {
-      true: 'A clear illegal action occurred: forceful contact straight into an opponent back (`approach_dot_into_back >= 0.72`), an illegal block while clearly out of bounds (`actor_in_bounds` false and `actor_dist_outside_m > 0.25`), or cutting the track on EITHER the inside infield OR outside lane ahead of opponents without a legal apex jump (`skaters_passed_while_oob > 0` or `skipped_opponents_infield` true with `had_apex_takeoff` false).',
-      false: 'No illegal foul occurred: `review_kind` is `flow_check`, contact was legal side/hip-to-hip/shoulder checking (`approach_dot_into_back < 0.65` and `actor_in_bounds` true), or an infield jump was a legal apex jump (`had_apex_takeoff` true).',
+      true: 'A clear illegal action occurred: forceful contact straight into an opponent back (`approach_dot_into_back >= 0.72`), an illegal block while clearly out of bounds (`actor_in_bounds` false and `actor_dist_outside_m > 0.25`), blocking while skating clockwise (`direction_clockwise` true), blocking while out of play (`is_out_of_play` true), or cutting the track on EITHER the inside infield OR outside lane ahead of opponents without a legal apex jump (`skaters_passed_while_oob > 0` or `skipped_opponents_infield` true with `had_apex_takeoff` false).',
+      false: 'No illegal foul occurred: `review_kind` is `flow_check`, contact was legal side/hip-to-hip/shoulder checking (`approach_dot_into_back < 0.65`, `actor_in_bounds` true, not clockwise, not out of play), or an infield jump was a legal apex jump (`had_apex_takeoff` true).',
     },
   } satisfies NoulQuestionSpec,
 
@@ -310,6 +320,14 @@ export const REFEREE_QUESTIONS = {
         'A skater stepped or skated out of bounds on EITHER the inside infield OR outside edge and passed opponents without a legal apex jump (`skaters_passed_while_oob > 0` or `skipped_opponents_infield` true with `had_apex_takeoff` false).',
       oob_block:
         'A skater initiated a block while clearly outside the track boundary (`actor_in_bounds` false and `actor_dist_outside_m > 0.25`).',
+      multiplayer:
+        'Blockers formed an impenetrable linked multiplayer wall preventing a jammer from passing between them.',
+      out_of_play:
+        'A skater blocked or stayed engaged while out of play beyond the 20 ft engagement zone (`is_out_of_play` true).',
+      direction:
+        'A skater initiated contact while moving clockwise against track direction (`direction_clockwise` true).',
+      failure_to_reform:
+        'Blocker failed to immediately reform the pack after a no-pack warning.',
       legal_play:
         'Routine legal gameplay, hip/shoulder check within legal target zones, legal apex jump, or a non-incident `flow_check`.',
     },
@@ -369,6 +387,10 @@ const FOUL_CATEGORY_KEYS = new Set<FoulCategoryOption>([
   'back_block',
   'cut_track',
   'oob_block',
+  'multiplayer',
+  'out_of_play',
+  'direction',
+  'failure_to_reform',
   'legal_play',
 ]);
 const REF_FOCUS_KEYS = new Set<RefWatchFocusOption>([
@@ -390,6 +412,9 @@ const PENALTY_LABELS: Record<PenaltyType, string> = {
   cut_track: 'Cut Track!',
   oob_block: 'OOB Block!',
   multiplayer: 'Multiplayer!',
+  out_of_play: 'Out of Play!',
+  direction: 'Direction!',
+  failure_to_reform: 'No Pack — Reform!',
 };
 
 /** Auditable deterministic officiating policy mapping Referee Jev judgments to calls. */
@@ -606,6 +631,86 @@ export function decideJammerFromJev(
   return decideAwayJammerFromJev(state, answers);
 }
 
+
+export function fallbackRefereeDecision(state: RefereeJevState): RefereeJevResult {
+  const { track_state: ts, incident } = state;
+  const packScore = !ts.pack_valid ? 2 : ts.pack_span_m >= 6 ? 1 : 0;
+  let watchFocus: RefWatchFocusOption = 'pack_front';
+  if (incident) {
+    watchFocus = incident.actor_team === 'away' ? 'away_jammer' : 'home_jammer';
+  } else if (ts.lead_team === 'away' && !ts.away_jammer_in_box) {
+    watchFocus = 'away_jammer';
+  } else if (ts.lead_team === 'home' && !ts.home_jammer_in_box) {
+    watchFocus = 'home_jammer';
+  } else if (!ts.pack_valid || ts.pack_span_m >= 6) {
+    watchFocus = 'pack_rear';
+  }
+
+  let foulCategory: FoulCategoryOption = 'legal_play';
+  let foulProb = 0.1;
+
+  if (state.review_kind === 'incident' && incident) {
+    if (incident.direction_clockwise) {
+      foulCategory = 'direction';
+      foulProb = 0.94;
+    } else if (incident.is_out_of_play) {
+      foulCategory = 'out_of_play';
+      foulProb = 0.92;
+    } else if (incident.incident_type === 'contact' && incident.approach_dot_into_back >= 0.72) {
+      foulCategory = 'back_block';
+      foulProb = 0.92;
+    } else if (
+      incident.incident_type === 'contact' &&
+      !incident.actor_in_bounds &&
+      incident.actor_dist_outside_m > 0.25
+    ) {
+      foulCategory = 'oob_block';
+      foulProb = 0.9;
+    } else if (
+      incident.incident_type === 'infield_landing' &&
+      !incident.had_apex_takeoff &&
+      (incident.skipped_opponents_infield || (incident.skaters_passed_while_oob ?? 0) > 0)
+    ) {
+      foulCategory = 'cut_track';
+      foulProb = 0.92;
+    } else if (incident.incident_type === 'contact' && incident.approach_dot_into_back >= 0.6) {
+      foulCategory = 'legal_play';
+      foulProb = 0.48;
+    }
+  }
+
+  const answers: RefereeJevAnswers = {
+    is_penalty_foul: { type: 'noul', noul: foulProb },
+    foul_category: {
+      type: 'choice',
+      choice: foulCategory,
+      confidence: 0.9,
+      probabilities: { [foulCategory]: 0.9 },
+    },
+    ref_watch_focus: {
+      type: 'choice',
+      choice: watchFocus,
+      confidence: 0.75,
+      probabilities: { [watchFocus]: 0.75 },
+    },
+    pack_status_call: {
+      type: 'score',
+      score: packScore,
+      confidence: 0.9,
+      legend: {},
+      probabilities: { [String(packScore)]: 0.9 },
+    },
+  };
+
+  const decision = decideRefereeFromJev(state, answers);
+  return {
+    ...decision,
+    answers,
+    latencyMs: 0,
+    inputTokens: 0,
+    model: 'deterministic-fallback',
+  };
+}
 
 export async function queryRefereeJev(
   state: RefereeJevState,

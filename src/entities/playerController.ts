@@ -1,9 +1,11 @@
 import * as THREE from 'three';
 import {
+  PENALTY_BOX_ZONE,
   TRACK_CONSTANTS,
   getPenaltyBoxSeats,
   getTrackOutwardNormal,
   getTrackTangent,
+  isInsidePenaltyBoxZone,
   worldToTrackCoords,
   wrapS,
 } from '../track/geometry';
@@ -14,6 +16,7 @@ import type {
   SkaterIdentity,
   SkaterPose,
   SkaterRig,
+  SkaterRole,
   SoundSystem,
   TeamSide,
   TrackCoords,
@@ -34,11 +37,20 @@ export interface SkaterEntity {
   inBox: boolean;
   boxTimer: number;
   boxSeatIndex: number;
-  returningFromBox: boolean;
+  /** Original rostered role (identity.role may change after a star pass). */
+  canonicalRole: SkaterRole;
+  fouledOut: boolean;
+  /** Penalty issued; skater must finish current action / skate to the box. */
+  boxQueued: boolean;
+  /** Sim time (s) at which the skater was seated and began serving. */
+  boxServedStart: number;
+  outOfPlayTimer: number;
+  outOfPlayWarned: boolean;
+  reverseTimer: number;
+  reverseWarned: boolean;
   penaltiesCount: number;
   lastPenalty: PenaltyType | null;
   pose: SkaterPose;
-  poseTimer: number;
   stumbleTimer: number;
   hitFlashTimer: number;
   evadeTimer: number;
@@ -69,13 +81,11 @@ export interface SkaterEntity {
   apexTakeoffS: number;
   apexTakeoffUnwrappedS: number;
   wentOverInfieldInAir: boolean;
-  lastSafeInBoundsS: number;
   wasInBounds: boolean;
   prevYaw: number;
   // AI fields
   aiCooldown: number;
   aiLateralBias: number;
-  aiStrafeTimer: number;
 }
 
 export interface PlayerInputEvents {
@@ -91,6 +101,7 @@ export interface HitEvent {
   isBackBlock: boolean;
   isHeavy: boolean;
   isOobBlock: boolean;
+  isDirectionFoul?: boolean;
   contactPoint: THREE.Vector3;
 }
 
@@ -166,12 +177,81 @@ export function clampToArena(pos: THREE.Vector3, vel?: THREE.Vector3): void {
   }
 }
 
+const passiveFoulCooldown = new WeakMap<SkaterEntity, number>();
+const passiveTanTemp = new THREE.Vector3();
+
+/**
+ * Prevent active (non-boxed, non-fouled-out) skaters from entering the Penalty Box footprint.
+ */
+export function keepOutsidePenaltyBox(sk: SkaterEntity): void {
+  if (sk.inBox || sk.fouledOut) return;
+  if (!isInsidePenaltyBoxZone(sk.position.x, sk.position.z)) return;
+
+  const distFront = PENALTY_BOX_ZONE.maxZ - sk.position.z;
+  const distLeft = sk.position.x - PENALTY_BOX_ZONE.minX;
+  const distRight = PENALTY_BOX_ZONE.maxX - sk.position.x;
+
+  if (distFront <= distLeft && distFront <= distRight) {
+    sk.position.z = PENALTY_BOX_ZONE.maxZ + SKATER_RADIUS;
+    if (sk.velocity.z < 0) sk.velocity.z = 0;
+  } else if (distLeft <= distRight) {
+    sk.position.x = PENALTY_BOX_ZONE.minX - SKATER_RADIUS;
+    if (sk.velocity.x > 0) sk.velocity.x = 0;
+  } else {
+    sk.position.x = PENALTY_BOX_ZONE.maxX + SKATER_RADIUS;
+    if (sk.velocity.x < 0) sk.velocity.x = 0;
+  }
+}
+
+function checkPassiveFoul(
+  attacker: SkaterEntity,
+  target: SkaterEntity,
+  point: THREE.Vector3,
+  onPassiveFoul: (
+    attacker: SkaterEntity,
+    target: SkaterEntity,
+    kind: 'oob_block' | 'direction',
+    point: THREE.Vector3,
+  ) => void,
+): void {
+  const now = performance.now();
+  const last = passiveFoulCooldown.get(attacker) ?? 0;
+  if (now - last < 1200) return;
+
+  if (attacker.stumbleTimer > 0) return;
+
+  const spd = Math.hypot(attacker.velocity.x, attacker.velocity.z);
+  if (spd < 1.2) return;
+
+  if (!attacker.coords.inBounds && attacker.coords.distOutside > 0.25) {
+    passiveFoulCooldown.set(attacker, now);
+    onPassiveFoul(attacker, target, 'oob_block', point.clone());
+    return;
+  }
+
+  // Only flag passive clockwise contact when the skater has ALREADY been moving clockwise
+  // (sustained via derbyEngine's reverseTimer) — prevents recoil / backward bracing false calls.
+  if (attacker.reverseTimer < 0.8 || spd < 1.8) return;
+  const tan = getTrackTangent(attacker.coords.s, passiveTanTemp);
+  const tanDot = (attacker.velocity.x * tan.x + attacker.velocity.z * tan.z) / spd;
+  if (tanDot < -0.65) {
+    passiveFoulCooldown.set(attacker, now);
+    onPassiveFoul(attacker, target, 'direction', point.clone());
+  }
+}
+
 /**
  * Smooth skater-vs-skater separation & deflection without tunneling or sticky traps.
  */
 export function resolveSkaterCollisions(
   skaters: SkaterEntity[],
   onGlancingContact?: (a: SkaterEntity, b: SkaterEntity, point: THREE.Vector3) => void,
+  onPassiveFoul?: (
+    attacker: SkaterEntity,
+    target: SkaterEntity,
+    kind: 'oob_block' | 'direction',
+    point: THREE.Vector3,
+  ) => void,
 ): void {
   const minDist = SKATER_RADIUS * 2;
   const minDistSq = minDist * minDist;
@@ -179,11 +259,11 @@ export function resolveSkaterCollisions(
 
   for (let i = 0; i < skaters.length; i++) {
     const a = skaters[i];
-    if (a.inBox) continue;
+    if (a.inBox || a.fouledOut) continue;
 
     for (let j = i + 1; j < skaters.length; j++) {
       const b = skaters[j];
-      if (b.inBox) continue;
+      if (b.inBox || b.fouledOut) continue;
 
       // Allow jumping skaters to clear heads/shoulders cleanly!
       if (Math.abs(a.position.y - b.position.y) > 0.95) continue;
@@ -217,6 +297,18 @@ export function resolveSkaterCollisions(
       const relNormal = relVx * nx + relVz * nz;
 
       if (relNormal < 0) {
+        temp.set(
+          (a.position.x + b.position.x) * 0.5,
+          Math.max(a.position.y, b.position.y) + 0.95,
+          (a.position.z + b.position.z) * 0.5,
+        );
+
+        // Passive OOB block / clockwise direction checks on meaningful opposing contact
+        if (onPassiveFoul && a.team !== b.team && !aSlip && !bSlip && relNormal < -1.8) {
+          checkPassiveFoul(a, b, temp, onPassiveFoul);
+          checkPassiveFoul(b, a, temp, onPassiveFoul);
+        }
+
         const restitution = aSlip || bSlip ? 0.08 : 0.24;
         const impulse = -(1 + restitution) * relNormal * 0.5;
         a.velocity.x -= nx * impulse * (aSlip ? 0.4 : 1);
@@ -225,17 +317,14 @@ export function resolveSkaterCollisions(
         b.velocity.z += nz * impulse * (bSlip ? 0.4 : 1);
 
         if (onGlancingContact && relNormal < -3.0 && !aSlip && !bSlip) {
-          temp.set(
-            (a.position.x + b.position.x) * 0.5,
-            Math.max(a.position.y, b.position.y) + 0.95,
-            (a.position.z + b.position.z) * 0.5,
-          );
           onGlancingContact(a, b, temp);
         }
       }
 
       clampToArena(a.position, a.velocity);
       clampToArena(b.position, b.velocity);
+      keepOutsidePenaltyBox(a);
+      keepOutsidePenaltyBox(b);
     }
   }
 }
@@ -530,10 +619,11 @@ export class PlayerController {
     if (this.keys.has('KeyA')) inputRight -= 1;
     const hasInput = inputFwd !== 0 || inputRight !== 0;
 
-    // Track-aligned steering when auto-following forward (W carves turns, A=inside apex, D=outside).
-    // Falls back seamlessly to camera-relative steering while manually orbiting or skating backward.
+    // Track-aligned steering when auto-following (W = CCW forward, S = brake/CW back, A = inside apex, D = outside).
+    // Stays in the track frame while braking/reversing so steering never snaps frames mid-stride.
+    // Falls back to camera-relative steering only while manually orbiting.
     const steerCoords = worldToTrackCoords(user.position.x, user.position.z);
-    const useTrackFrame = !manualOrbitActive && inputFwd >= 0;
+    const useTrackFrame = !manualOrbitActive;
     let fwdX: number;
     let fwdZ: number;
     let rightX: number;
@@ -722,8 +812,17 @@ export class PlayerController {
 
         let hitAny = false;
         const reach = 2.05;
+        const userTan = getTrackTangent(user.coords.s, this.tempTrackTan);
+        const userSpeedPostLunge = Math.hypot(user.velocity.x, user.velocity.z);
+        const isClockwiseLunge =
+          user.reverseTimer >= 0.8 &&
+          user.stumbleTimer <= 0 &&
+          ((userSpeedPostLunge > 1.8 &&
+            (user.velocity.x * userTan.x + user.velocity.z * userTan.z) / userSpeedPostLunge < -0.65) ||
+            lungeDirX * userTan.x + lungeDirZ * userTan.z < -0.75);
+
         for (const other of allSkaters) {
-          if (other.id === user.id || other.team === user.team || other.inBox) continue;
+          if (other.id === user.id || other.team === user.team || other.inBox || other.fouledOut) continue;
           const dx = other.position.x - user.position.x;
           const dz = other.position.z - user.position.z;
           const dist = Math.hypot(dx, dz);
@@ -740,6 +839,7 @@ export class PlayerController {
           const approachDot = nx * otherFwdX + nz * otherFwdZ;
           const isBackBlock = approachDot > 0.72 && dist > 0.3;
           const isOobBlock = !user.coords.inBounds && user.coords.distOutside > 0.25;
+          const isDirectionFoul = isClockwiseLunge;
           const isHeavy = user.isSprinting || horizSpeed > 6.5;
 
           const power = isHeavy ? 9.4 : 6.4;
@@ -762,6 +862,7 @@ export class PlayerController {
             isBackBlock,
             isHeavy,
             isOobBlock,
+            isDirectionFoul,
             contactPoint: contact,
           });
           hitAny = true;
@@ -813,6 +914,7 @@ export class PlayerController {
     user.position.x += user.velocity.x * safeDt;
     user.position.z += user.velocity.z * safeDt;
     clampToArena(user.position, user.velocity);
+    keepOutsidePenaltyBox(user);
 
     // Vertical physics
     if (!user.grounded) {

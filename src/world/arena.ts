@@ -12,7 +12,8 @@ import type { JumbotronState } from '../types';
 export interface ArenaHandle {
   update(dt: number, elapsed: number, jumbotronState: JumbotronState): void;
   triggerCrowdCheer(intensity?: number): void;
-  setTeamNames(home: string, away: string, homeColor: string, awayColor: string): void;
+  setTeamNames(home: string, away: string, homeColor?: string, awayColor?: string): void;
+  setJumbotronVisible(visible: boolean): void;
   envRT: THREE.WebGLRenderTarget;
   dispose(): void;
 }
@@ -277,7 +278,10 @@ function createRopeTexture(): THREE.CanvasTexture {
 }
 
 /** Procedural center infield derby crest decal (transparent PNG-style canvas) */
-function createInfieldCrestTexture(): THREE.CanvasTexture {
+function createInfieldCrestTexture(
+  homeColor = '#e11d48',
+  awayColor = '#0284c7',
+): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 1024;
   canvas.height = 512;
@@ -300,17 +304,17 @@ function createInfieldCrestTexture(): THREE.CanvasTexture {
   ctx.strokeStyle = '#f8fafc';
   ctx.stroke();
 
-  // Inner accent rings (cyan & coral split)
+  // Inner accent rings (Home & Away split)
   ctx.beginPath();
   ctx.ellipse(cx, cy, 408, 168, 0, Math.PI * 0.5, Math.PI * 1.5);
   ctx.lineWidth = 8;
-  ctx.strokeStyle = '#22d3ee';
+  ctx.strokeStyle = homeColor;
   ctx.stroke();
 
   ctx.beginPath();
   ctx.ellipse(cx, cy, 408, 168, 0, -Math.PI * 0.5, Math.PI * 0.5);
   ctx.lineWidth = 8;
-  ctx.strokeStyle = '#fb7185';
+  ctx.strokeStyle = awayColor;
   ctx.stroke();
 
   // Stylized radial speed rays
@@ -353,7 +357,7 @@ function createInfieldCrestTexture(): THREE.CanvasTexture {
   // Wing chevrons flanking star
   for (const side of [-1, 1]) {
     for (let w = 0; w < 3; w++) {
-      ctx.fillStyle = side === -1 ? '#22d3ee' : '#fb7185';
+      ctx.fillStyle = side === -1 ? homeColor : awayColor;
       const wx = cx + side * (98 + w * 26);
       const wy = cy - 78 + w * 16;
       ctx.beginPath();
@@ -383,7 +387,7 @@ function createInfieldCrestTexture(): THREE.CanvasTexture {
   for (const dx of [-285, 285]) {
     ctx.beginPath();
     ctx.arc(cx + dx, cy + 104, 14, 0, Math.PI * 2);
-    ctx.fillStyle = dx < 0 ? '#22d3ee' : '#fb7185';
+    ctx.fillStyle = dx < 0 ? homeColor : awayColor;
     ctx.fill();
     ctx.lineWidth = 4;
     ctx.strokeStyle = '#f8fafc';
@@ -576,24 +580,24 @@ function createArenaEnvMap(renderer: THREE.WebGLRenderer): THREE.WebGLRenderTarg
     envScene.add(p);
   }
 
-  // Subtle cyan & coral rim glow strips
-  const cyanStrip = new THREE.Mesh(
+  // Subtle Home (crimson) & Away (cobalt) rim glow strips
+  const homeStrip = new THREE.Mesh(
     new THREE.PlaneGeometry(24, 1.8),
-    new THREE.MeshBasicMaterial({ color: 0x22d3ee, side: THREE.DoubleSide }),
+    new THREE.MeshBasicMaterial({ color: 0xe11d48, side: THREE.DoubleSide }),
   );
-  cyanStrip.position.set(-22, 3, 0);
-  cyanStrip.lookAt(0, 2, 0);
-  envScene.add(cyanStrip);
+  homeStrip.position.set(-22, 3, 0);
+  homeStrip.lookAt(0, 2, 0);
+  envScene.add(homeStrip);
 
-  const coralStrip = new THREE.Mesh(
+  const awayStrip = new THREE.Mesh(
     new THREE.PlaneGeometry(24, 1.8),
-    new THREE.MeshBasicMaterial({ color: 0xfb7185, side: THREE.DoubleSide }),
+    new THREE.MeshBasicMaterial({ color: 0x0284c7, side: THREE.DoubleSide }),
   );
-  coralStrip.position.set(22, 3, 0);
-  coralStrip.lookAt(0, 2, 0);
-  envScene.add(coralStrip);
+  awayStrip.position.set(22, 3, 0);
+  awayStrip.lookAt(0, 2, 0);
+  envScene.add(awayStrip);
 
-  const envRT = pmrem.fromScene(envScene, 0.045);
+  const envRT = pmrem.fromScene(envScene, 0.035);
 
   // Cleanup temp env scene resources
   floorDisc.geometry.dispose();
@@ -601,10 +605,10 @@ function createArenaEnvMap(renderer: THREE.WebGLRenderer): THREE.WebGLRenderTarg
   panelGeo.dispose();
   warmLightMat.dispose();
   coolLightMat.dispose();
-  cyanStrip.geometry.dispose();
-  (cyanStrip.material as THREE.Material).dispose();
-  coralStrip.geometry.dispose();
-  (coralStrip.material as THREE.Material).dispose();
+  homeStrip.geometry.dispose();
+  (homeStrip.material as THREE.Material).dispose();
+  awayStrip.geometry.dispose();
+  (awayStrip.material as THREE.Material).dispose();
   pmrem.dispose();
 
   return envRT;
@@ -658,13 +662,13 @@ export function buildArena(scene: THREE.Scene, renderer: THREE.WebGLRenderer): A
   keyLight.shadow.normalBias = 0.025;
   arenaGroup.add(keyLight);
 
-  const rimCyan = new THREE.DirectionalLight(0x38bdf8, 0.48);
-  rimCyan.position.set(-18, 9, -8);
-  arenaGroup.add(rimCyan);
+  const rimHome = new THREE.DirectionalLight(0xe11d48, 0.48);
+  rimHome.position.set(-18, 9, -8);
+  arenaGroup.add(rimHome);
 
-  const rimCoral = new THREE.DirectionalLight(0xfb7185, 0.44);
-  rimCoral.position.set(18, 8, 9);
-  arenaGroup.add(rimCoral);
+  const rimAway = new THREE.DirectionalLight(0x0284c7, 0.44);
+  rimAway.position.set(18, 8, 9);
+  arenaGroup.add(rimAway);
 
   // --- 1. Hardwood skating floor + outer concrete concourse ---
   const { map: mapleMap, bumpMap: mapleBump, roughnessMap: mapleRough } =
@@ -958,7 +962,7 @@ export function buildArena(scene: THREE.Scene, renderer: THREE.WebGLRenderer): A
   }
 
   // Center infield derby crest decal
-  const crestTex = trackDisposable(createInfieldCrestTexture());
+  let crestTex = createInfieldCrestTexture('#e11d48', '#0284c7');
   const crestGeo = trackDisposable(new THREE.PlaneGeometry(11.6, 5.8));
   const crestMat = trackDisposable(
     new THREE.MeshStandardMaterial({
@@ -1101,7 +1105,7 @@ export function buildArena(scene: THREE.Scene, renderer: THREE.WebGLRenderer): A
     penaltyBoxGrp.add(post);
   }
 
-  // Penalty Box Signboard overhead on two tall slender poles
+  // Penalty Box Signboard elevated & set back behind the rail so it stays readable without crossing chase cam foreground
   const signTex = trackDisposable(createSignTexture('PENALTY BOX', '30s SERVE • HOME  |  AWAY', '#0f172a', '#f59e0b', '#fef08a'));
   const signMat = trackDisposable(new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.35, emissive: 0x1f1200, emissiveIntensity: 0.35 }));
   const signBackMat = trackDisposable(new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.6 }));
@@ -1113,13 +1117,13 @@ export function buildArena(scene: THREE.Scene, renderer: THREE.WebGLRenderer): A
     signMat,
     signMat,
   ]);
-  signBoard.position.set(0, 2.55, -10.85);
+  signBoard.position.set(0, 3.15, -11.18);
   signBoard.castShadow = true;
   penaltyBoxGrp.add(signBoard);
 
   for (const sx of [-1.45, 1.45]) {
-    const pole = new THREE.Mesh(trackDisposable(new THREE.CylinderGeometry(0.038, 0.045, 2.55, 8)), darkMetalMat);
-    pole.position.set(sx, 1.275, -10.85);
+    const pole = new THREE.Mesh(trackDisposable(new THREE.CylinderGeometry(0.038, 0.045, 3.15, 8)), darkMetalMat);
+    pole.position.set(sx, 1.575, -11.18);
     pole.castShadow = true;
     penaltyBoxGrp.add(pole);
   }
@@ -1149,12 +1153,12 @@ export function buildArena(scene: THREE.Scene, renderer: THREE.WebGLRenderer): A
   laptopScreen.rotation.x = 0.22;
   penaltyBoxGrp.add(laptopScreen);
 
-  // 6 Chairs matching getPenaltyBoxSeats() exactly!
+  // 6 Chairs matching getPenaltyBoxSeats() exactly! (Home = Crimson, Away = Cobalt)
   const homeChairMat = trackDisposable(
-    new THREE.MeshStandardMaterial({ color: 0x0891b2, roughness: 0.55 }),
+    new THREE.MeshStandardMaterial({ color: 0xe11d48, roughness: 0.55 }),
   );
   const awayChairMat = trackDisposable(
-    new THREE.MeshStandardMaterial({ color: 0xe11d48, roughness: 0.55 }),
+    new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.55 }),
   );
   const seatGeo = trackDisposable(new THREE.BoxGeometry(0.46, 0.055, 0.44));
   const backGeo = trackDisposable(new THREE.BoxGeometry(0.46, 0.42, 0.05));
@@ -1335,8 +1339,8 @@ export function buildArena(scene: THREE.Scene, renderer: THREE.WebGLRenderer): A
   const neutralShirts = [0x334155, 0x475569, 0x64748b, 0xf8fafc, 0xfacc15, 0x6366f1];
   const tmpColor = new THREE.Color();
 
-  let curHomeColor = new THREE.Color('#22d3ee');
-  let curAwayColor = new THREE.Color('#fb7185');
+  let curHomeColor = new THREE.Color('#e11d48');
+  let curAwayColor = new THREE.Color('#0284c7');
 
   const applySpectatorColors = () => {
     for (let i = 0; i < specCount; i++) {
@@ -1405,6 +1409,11 @@ export function buildArena(scene: THREE.Scene, renderer: THREE.WebGLRenderer): A
     }
   }
 
+  // Overhead rigging group (roof trusses + light bars + lamps + volumetric cones) hidden cleanly in overhead camera
+  const overheadRigGrp = new THREE.Group();
+  overheadRigGrp.name = 'overhead-rigging';
+  arenaGroup.add(overheadRigGrp);
+
   // Hanging steel roof trusses spanning X across the arena
   const trussMat = trackDisposable(
     new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.55, metalness: 0.72 }),
@@ -1414,19 +1423,19 @@ export function buildArena(scene: THREE.Scene, renderer: THREE.WebGLRenderer): A
   for (const tz of [-13, -6.5, 0, 6.5, 13]) {
     const topChord = new THREE.Mesh(chordGeo, trussMat);
     topChord.position.set(0, 13.7, tz);
-    arenaGroup.add(topChord);
+    overheadRigGrp.add(topChord);
     const botChord = new THREE.Mesh(chordGeo, trussMat);
     botChord.position.set(0, 12.1, tz);
-    arenaGroup.add(botChord);
+    overheadRigGrp.add(botChord);
     for (let sx = -20; sx <= 20; sx += 4) {
       const strut = new THREE.Mesh(strutGeo, trussMat);
       strut.position.set(sx, 12.9, tz);
-      arenaGroup.add(strut);
+      overheadRigGrp.add(strut);
     }
   }
 
   // Championship hanging pennant banners near the rafters
-  const pennantColors = [0x22d3ee, 0xfb7185, 0xfacc15, 0x38bdf8, 0xa855f7];
+  const pennantColors = [0xe11d48, 0x0284c7, 0xfacc15, 0x38bdf8, 0xa855f7];
   const pennantGeo = trackDisposable(new THREE.BoxGeometry(1.5, 2.7, 0.05));
   for (let i = 0; i < 6; i++) {
     const px = -14 + i * 5.6;
@@ -1470,13 +1479,13 @@ export function buildArena(scene: THREE.Scene, renderer: THREE.WebGLRenderer): A
   for (const lz of [-7.2, 7.2]) {
     const bar = new THREE.Mesh(trackDisposable(new THREE.BoxGeometry(24, 0.16, 0.16)), trussMat);
     bar.position.set(0, rigY + 0.18, lz);
-    arenaGroup.add(bar);
+    overheadRigGrp.add(bar);
 
     for (const lx of [-10, -5, 0, 5, 10]) {
       const housing = new THREE.Mesh(fixtureBodyGeo, darkMetalMat);
       housing.position.set(lx, rigY, lz);
       housing.lookAt(lx * 0.65, 0, lz * 0.35);
-      arenaGroup.add(housing);
+      overheadRigGrp.add(housing);
 
       const lens = new THREE.Mesh(lampGlowGeo, lampGlowMat);
       lens.position.set(0, -0.15, 0);
@@ -1487,7 +1496,7 @@ export function buildArena(scene: THREE.Scene, renderer: THREE.WebGLRenderer): A
         const cone = new THREE.Mesh(coneGeo, coneMat);
         cone.position.set(lx, rigY - 5.1, lz);
         cone.rotation.x = lz > 0 ? 0.12 : -0.12;
-        arenaGroup.add(cone);
+        overheadRigGrp.add(cone);
       }
     }
   }
@@ -1509,23 +1518,23 @@ export function buildArena(scene: THREE.Scene, renderer: THREE.WebGLRenderer): A
   );
   jumbotronGrp.add(jumboFrame);
 
-  // Subtle glowing accent trim rings top & bottom
-  const trimCyan = trackDisposable(
-    new THREE.MeshBasicMaterial({ color: 0x22d3ee }),
+  // Subtle glowing accent trim rings top (Home) & bottom (Away)
+  const trimHome = trackDisposable(
+    new THREE.MeshBasicMaterial({ color: 0xe11d48 }),
   );
-  const trimCoral = trackDisposable(
-    new THREE.MeshBasicMaterial({ color: 0xfb7185 }),
+  const trimAway = trackDisposable(
+    new THREE.MeshBasicMaterial({ color: 0x0284c7 }),
   );
   const topTrim = new THREE.Mesh(
     trackDisposable(new THREE.BoxGeometry(jumboW + 0.14, 0.1, jumboD + 0.14)),
-    trimCyan,
+    trimHome,
   );
   topTrim.position.y = jumboH * 0.5 + 0.04;
   jumbotronGrp.add(topTrim);
 
   const botTrim = new THREE.Mesh(
     trackDisposable(new THREE.BoxGeometry(jumboW + 0.14, 0.1, jumboD + 0.14)),
-    trimCoral,
+    trimAway,
   );
   botTrim.position.y = -jumboH * 0.5 - 0.04;
   jumbotronGrp.add(botTrim);
@@ -1578,8 +1587,8 @@ export function buildArena(scene: THREE.Scene, renderer: THREE.WebGLRenderer): A
   // Team metadata state for jumbotron + crowd
   let teamHomeName = 'HOME';
   let teamAwayName = 'AWAY';
-  let teamHomeColor = '#22d3ee';
-  let teamAwayColor = '#fb7185';
+  let teamHomeColor = '#e11d48';
+  let teamAwayColor = '#0284c7';
   let lastJumbotronKey = '';
 
   const renderJumbotron = (state: JumbotronState) => {
@@ -1588,7 +1597,7 @@ export function buildArena(scene: THREE.Scene, renderer: THREE.WebGLRenderer): A
     const hCol = state.homeColor || teamHomeColor;
     const aCol = state.awayColor || teamAwayColor;
     const jamClockStr = formatJamClock(state.jamClock);
-    const boutClockStr = formatClock(state.boutClock);
+    const boutClockStr = formatJamClock(state.boutClock);
 
     const status =
       state.bannerText ??
@@ -1715,7 +1724,7 @@ export function buildArena(scene: THREE.Scene, renderer: THREE.WebGLRenderer): A
     period: 1,
     jamNumber: 1,
     jamClock: 120,
-    boutClock: 1800,
+    boutClock: 600,
     leadTeam: null,
     powerJamTeam: null,
     mode: 'title',
@@ -1786,18 +1795,39 @@ export function buildArena(scene: THREE.Scene, renderer: THREE.WebGLRenderer): A
     triggerCrowdCheer(intensity = 1.0) {
       cheerEnergy = Math.min(1.35, Math.max(cheerEnergy, clamp(intensity, 0.2, 1.35)));
     },
-    setTeamNames(home: string, away: string, homeColor: string, awayColor: string) {
+    setTeamNames(home: string, away: string, homeColor?: string, awayColor?: string) {
       teamHomeName = home;
       teamAwayName = away;
-      teamHomeColor = homeColor;
-      teamAwayColor = awayColor;
-      curHomeColor.set(homeColor);
-      curAwayColor.set(awayColor);
+      const nextHome = homeColor ?? teamHomeColor;
+      const nextAway = awayColor ?? teamAwayColor;
+      const colorsChanged = nextHome !== teamHomeColor || nextAway !== teamAwayColor;
+      teamHomeColor = nextHome;
+      teamAwayColor = nextAway;
+      curHomeColor.set(teamHomeColor);
+      curAwayColor.set(teamAwayColor);
+      homeChairMat.color.set(teamHomeColor);
+      awayChairMat.color.set(teamAwayColor);
+      trimHome.color.set(teamHomeColor);
+      trimAway.color.set(teamAwayColor);
+      rimHome.color.set(teamHomeColor);
+      rimAway.color.set(teamAwayColor);
+      if (colorsChanged) {
+        const oldCrest = crestTex;
+        crestTex = createInfieldCrestTexture(teamHomeColor, teamAwayColor);
+        crestMat.map = crestTex;
+        crestMat.needsUpdate = true;
+        oldCrest.dispose();
+      }
       applySpectatorColors();
       lastJumbotronKey = '';
     },
+    setJumbotronVisible(visible: boolean) {
+      jumbotronGrp.visible = visible;
+      overheadRigGrp.visible = visible;
+    },
     dispose() {
       scene.remove(arenaGroup);
+      crestTex.dispose();
       for (const d of disposables) {
         d.dispose();
       }

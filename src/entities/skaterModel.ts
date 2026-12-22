@@ -199,17 +199,7 @@ function createJerseyTexture(
     1.78,
   );
 
-  // Small team crest dot / star under collar on back
-  if (identity.role === 'jammer') {
-    drawStarPath(ctx, backX, 66, 17, 7);
-    ctx.fillStyle = palette.secondary;
-    ctx.fill();
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = '#0f172a';
-    ctx.stroke();
-  }
-
-  // Giant bold jersey number on back
+  // Giant bold jersey number on back (jammer star is rendered as a toggleable 3D badge for Star Pass)
   ctx.save();
   ctx.font = `900 ${numFontSize}px "Arial Black", "Impact", sans-serif`;
   ctx.textAlign = 'center';
@@ -257,14 +247,6 @@ function createJerseyTexture(
   ctx.strokeText(numStr, frontX, 292);
   ctx.fillText(numStr, frontX, 292);
   ctx.restore();
-
-  // Tiny derby star on chest corner for all skaters, bigger for jammer
-  drawStarPath(ctx, frontX + 108, 405, identity.role === 'jammer' ? 24 : 15, identity.role === 'jammer' ? 10 : 6.5);
-  ctx.fillStyle = palette.secondary;
-  ctx.fill();
-  ctx.lineWidth = 3;
-  ctx.strokeStyle = '#0f172a';
-  ctx.stroke();
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -1109,6 +1091,21 @@ export function createSkaterRig(identity: SkaterIdentity, palette: TeamPalette):
   jammerCoverGroup.add(leftStar, rightStar, topStar, backStar);
   frame.headCenter.add(jammerCoverGroup);
 
+  // Toggleable 3D jersey stars (front chest corner + back collar) so only the active Jammer wears them after a Star Pass
+  const jammerJerseyStars = new THREE.Group();
+  const frontJerseyStar = new THREE.Mesh(starGeo, starDecalMat);
+  frontJerseyStar.scale.setScalar(0.42);
+  frontJerseyStar.position.set(0.09, 0.105, 0.097);
+  frontJerseyStar.rotation.set(-0.06, 0.41, 0);
+
+  const backJerseyStar = new THREE.Mesh(starGeo, starDecalMat);
+  backJerseyStar.scale.setScalar(0.46);
+  backJerseyStar.position.set(0, 0.388, -0.132);
+  backJerseyStar.rotation.set(0.06, Math.PI, 0);
+
+  jammerJerseyStars.add(frontJerseyStar, backJerseyStar);
+  frame.torsoPivot.add(jammerJerseyStars);
+
   // Pivot racing stripe cover
   const pivotCoverGroup = new THREE.Group();
   const pivotStripeMat = frame.track(
@@ -1262,7 +1259,9 @@ export function createSkaterRig(identity: SkaterIdentity, palette: TeamPalette):
 
   const setHelmetCover = (role: SkaterRole): void => {
     currentRole = role;
-    jammerCoverGroup.visible = role === 'jammer';
+    const isJammer = role === 'jammer';
+    jammerCoverGroup.visible = isJammer;
+    jammerJerseyStars.visible = isJammer;
     pivotCoverGroup.visible = role === 'pivot';
     syncJammerIndicators();
   };
@@ -1668,7 +1667,16 @@ export function createSkaterRig(identity: SkaterIdentity, palette: TeamPalette):
   };
 }
 
-export function createRefereeRig(): RefereeRig {
+const REF_VARIANTS = [
+  { hairColor: '#1e293b', skinTone: '#e0a880', styleIndex: 1, scale: 1.01 },
+  { hairColor: '#5c3a21', skinTone: '#8d5524', styleIndex: 0, scale: 1.03 },
+  { hairColor: '#a16207', skinTone: '#f1c27d', styleIndex: 2, scale: 0.99 },
+  { hairColor: '#0f172a', skinTone: '#c68642', styleIndex: 1, scale: 1.02 },
+  { hairColor: '#7c2d12', skinTone: '#ffdbac', styleIndex: 0, scale: 1.0 },
+];
+
+export function createRefereeRig(variantIndex = 0): RefereeRig {
+  const variant = REF_VARIANTS[Math.abs(Math.floor(variantIndex)) % REF_VARIANTS.length];
   const zebraTex = createZebraTexture();
   const sockTex = createSockTexture('#0f172a', '#f8fafc');
 
@@ -1681,17 +1689,17 @@ export function createRefereeRig(): RefereeRig {
     wheelColor: 0xf8fafc,
     wheelHubColor: 0xef4444,
     accentColor: '#f8fafc',
-    hairColor: '#1e293b',
-    skinTone: '#e0a880',
+    hairColor: variant.hairColor,
+    skinTone: variant.skinTone,
     helmetPrimary: '#0f172a',
     helmetSecondary: '#f8fafc',
-    styleIndex: 1,
+    styleIndex: variant.styleIndex,
     isReferee: true,
   });
 
   frame.track(zebraTex);
   frame.track(sockTex);
-  frame.rigBody.scale.setScalar(1.01);
+  frame.rigBody.scale.setScalar(variant.scale);
 
   const allWheels = [...frame.leftLeg.wheels, ...frame.rightLeg.wheels];
   let animTime = 0;

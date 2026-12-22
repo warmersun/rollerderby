@@ -15,8 +15,8 @@
   --accent-emerald: #34d399;
   --accent-amber: #fbbf24;
   --accent-danger: #ef4444;
-  --home-color: #22d3ee;
-  --away-color: #fb7185;
+  --home-color: #e11d48;
+  --away-color: #0284c7;
   --font-ui: 'Inter', 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
@@ -390,6 +390,26 @@ body {
   border-color: rgba(254, 202, 202, 0.9);
   color: #fef2f2;
   animation: urgent-pulse 0.55s ease-in-out infinite alternate;
+}
+
+.status-pill.oop-warning {
+  background: rgba(146, 64, 14, 0.92);
+  border-color: rgba(251, 191, 36, 0.88);
+  color: #fef3c7;
+  animation: urgent-pulse 0.7s ease-in-out infinite alternate;
+}
+
+.status-pill.direction-warning {
+  background: linear-gradient(90deg, rgba(153, 27, 27, 0.94), rgba(180, 83, 9, 0.92));
+  border-color: rgba(254, 202, 202, 0.9);
+  color: #fef2f2;
+  animation: urgent-pulse 0.5s ease-in-out infinite alternate;
+}
+
+.status-pill.fouled-out {
+  background: rgba(127, 29, 29, 0.96);
+  border-color: rgba(248, 113, 113, 0.95);
+  color: #fee2e2;
 }
 
 /* =====================================================================
@@ -906,11 +926,11 @@ body {
 }
 
 .radar-panel {
-  padding: 8px 8px 7px;
+  padding: 6px 7px 6px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  width: 410px;
+  gap: 4px;
+  width: 306px;
 }
 
 .radar-header {
@@ -934,8 +954,8 @@ body {
 
 .radar-canvas {
   display: block;
-  width: 392px;
-  height: 260px;
+  width: 290px;
+  height: 192px;
   border-radius: 10px;
   border: 1px solid rgba(203, 230, 255, 0.18);
   background: #060d19;
@@ -980,7 +1000,25 @@ body {
 }
 
 .radar-symbol.star {
-  color: var(--accent-gold);
+  color: var(--home-color);
+  text-shadow: 0 0 0 #fde047, 0 0 4px rgba(250, 204, 21, 0.9);
+  -webkit-text-stroke: 0.6px #fde047;
+}
+
+.radar-ref-diamond {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  transform: rotate(45deg);
+  border: 1.2px solid #ffffff;
+  background: repeating-linear-gradient(
+    90deg,
+    #0f172a 0px,
+    #0f172a 2px,
+    #f8fafc 2px,
+    #f8fafc 4px
+  );
+  margin: 0 1px;
 }
 
 .radar-cam-chip {
@@ -995,11 +1033,11 @@ body {
 
 /* TypeSafe Jev AI live status panel */
 .jev-panel {
-  width: 410px;
-  padding: 7px 11px;
+  width: 306px;
+  padding: 6px 9px;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2.5px;
   pointer-events: auto;
 }
 
@@ -1285,10 +1323,10 @@ body {
 /* Pre-jam countdown banner */
 .prejam-banner {
   position: fixed;
-  top: 50%;
+  top: 22%;
   left: 50%;
-  transform: translate(-50%, -50%);
-  padding: 18px 34px;
+  transform: translate(-50%, -18%);
+  padding: 14px 28px;
   border-radius: 20px;
   background: rgba(8, 15, 28, 0.78);
   border: 1px solid rgba(250, 204, 21, 0.48);
@@ -2043,11 +2081,11 @@ body {
 @media (max-width: 1180px) {
   .radar-panel,
   .jev-panel {
-    width: 338px;
+    width: 274px;
   }
   .radar-canvas {
-    width: 320px !important;
-    height: 212px !important;
+    width: 258px !important;
+    height: 171px !important;
   }
 }
 

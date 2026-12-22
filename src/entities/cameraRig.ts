@@ -343,9 +343,9 @@ export class CameraRig {
       this.desiredCamPos.set(12.8, 3.6, 6.2);
       this.lookTarget.set(targetPos.x * 0.5 + 4.0, 1.25, targetPos.z * 0.5);
     } else {
-      // overhead
-      this.desiredCamPos.set(0, 18.2, 2.5);
-      this.lookTarget.set(0, 0.2, 0);
+      // overhead — elevated above arena walls so the entire oval track + penalty box frame cleanly
+      this.desiredCamPos.set(0, 22.0, 2.0);
+      this.lookTarget.set(0, 0.0, -1.1);
     }
 
     this.desiredCamPos.x = Math.max(-CAM_LIMIT_X, Math.min(CAM_LIMIT_X, this.desiredCamPos.x));

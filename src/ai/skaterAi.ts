@@ -1,8 +1,12 @@
 import * as THREE from 'three';
 import {
   APEX_JUMP_SPEED,
+  COOLDOWN_JUMP,
+  COOLDOWN_JUKE,
+  COOLDOWN_SPIN,
   GRAVITY,
   clampToArena,
+  keepOutsidePenaltyBox,
   type SkaterEntity,
 } from '../entities/playerController';
 import {
@@ -27,6 +31,7 @@ import type {
   SoundSystem,
 } from '../types';
 import {
+  fallbackRefereeDecision,
   queryAwayJammerJev,
   queryCoachJev,
   queryHomeDefenseJev,
@@ -43,6 +48,7 @@ import {
 } from './jevBrains';
 
 const COACH_STORAGE_KEY = 'rollerderby_coach_mode';
+const REF_JEV_TIMEOUT_MS = 3500;
 
 export interface AiHitEvent {
   attacker: SkaterEntity;
@@ -50,12 +56,14 @@ export interface AiHitEvent {
   approachDotIntoBack: number;
   isBackBlock: boolean;
   isOobBlock: boolean;
+  isDirectionFoul?: boolean;
   isHeavy: boolean;
   contactPoint: THREE.Vector3;
 }
 
 export interface AiUpdateResult {
   hits: AiHitEvent[];
+  aiLandings: SkaterEntity[];
   awayCallOffRequested: boolean;
   homeCallOffRequested: boolean;
   jevHomeFormation?: FormationId;
@@ -128,8 +136,9 @@ export class SkaterAiController {
   private refereeStatus: JevAgentStatus = createInitialStatus('Watching line');
   private refWatchFocus: RefWatchFocusOption = 'home_jammer';
   private refPollTimer = 0.9;
-  private refInFlight = false;
-  private refAbort: AbortController | null = null;
+  private refFlowInFlight = false;
+  private refFlowAbort: AbortController | null = null;
+  private readonly refIncidentAborts = new Set<AbortController>();
   private pendingPackCallout: string | null = null;
   private packCalloutCooldown = 0;
 
@@ -251,9 +260,13 @@ export class SkaterAiController {
     this.pendingAwayCallOff = false;
     this.jammerStatus = createInitialStatus('Standing by');
 
-    this.refAbort?.abort();
-    this.refAbort = null;
-    this.refInFlight = false;
+    this.refFlowAbort?.abort();
+    this.refFlowAbort = null;
+    this.refFlowInFlight = false;
+    for (const ctrl of this.refIncidentAborts) {
+      ctrl.abort();
+    }
+    this.refIncidentAborts.clear();
     this.refWatchFocus = 'home_jammer';
     this.refPollTimer = 0.9;
     this.pendingPackCallout = null;
@@ -288,7 +301,11 @@ export class SkaterAiController {
   dispose(): void {
     this.disposed = true;
     this.jammerAbort?.abort();
-    this.refAbort?.abort();
+    this.refFlowAbort?.abort();
+    for (const ctrl of this.refIncidentAborts) {
+      ctrl.abort();
+    }
+    this.refIncidentAborts.clear();
     this.coachAbort?.abort();
     this.homeAutoAbort?.abort();
     this.cancelCoachSpeech();
@@ -296,30 +313,23 @@ export class SkaterAiController {
 
   /**
    * Event-triggered async Referee Jev incident review.
-   * Fires while physical knockback plays out immediately; verdict arrives in ~50–300ms.
+   * Runs per-incident concurrently so newer incidents NEVER abort active reviews.
+   * Falls back deterministically if Jev errors, 403s, times out, or returns null.
    */
   submitRefereeIncident(
     incident: RefereeIncidentDetails,
     ctx: RefereeContextSnapshot,
     onVerdict: (result: RefereeJevResult) => void,
+    options?: { updateStatusLabel?: boolean },
   ): void {
     if (this.disposed) return;
 
-    // Cancel a stale low-priority flow check so the incident review runs immediately
-    if (this.refInFlight && this.refAbort) {
-      this.refAbort.abort();
-      this.refAbort = null;
-      this.refInFlight = false;
+    // Cancel only a stale low-priority flow check; NEVER abort active incident reviews.
+    if (this.refFlowInFlight && this.refFlowAbort) {
+      this.refFlowAbort.abort();
+      this.refFlowAbort = null;
+      this.refFlowInFlight = false;
     }
-
-    const abort = new AbortController();
-    this.refAbort = abort;
-    this.refInFlight = true;
-    this.refereeStatus = {
-      ...this.refereeStatus,
-      status: this.refereeStatus.calls > 0 ? this.refereeStatus.status : 'connecting',
-      label: incident.incident_type === 'contact' ? 'Reviewing Hit…' : 'Reviewing Landing…',
-    };
 
     const state: RefereeJevState = {
       review_kind: 'incident',
@@ -327,42 +337,86 @@ export class SkaterAiController {
       track_state: this.buildTrackState(ctx),
     };
 
+    const abort = new AbortController();
+    let timedOut = false;
+    let settled = false;
+    this.refIncidentAborts.add(abort);
+
+    const timer = window.setTimeout(() => {
+      if (settled || this.disposed) return;
+      timedOut = true;
+      abort.abort();
+      this.refIncidentAborts.delete(abort);
+      settled = true;
+      const fallback = fallbackRefereeDecision(state);
+      this.refWatchFocus = fallback.watchFocus;
+      this.refereeStatus = {
+        ...this.refereeStatus,
+        status: 'error',
+        label: `${fallback.label} (Local)`,
+        lastError: `Referee Jev timeout (${REF_JEV_TIMEOUT_MS}ms)`,
+      };
+      if (fallback.packCallout && this.packCalloutCooldown <= 0) {
+        this.pendingPackCallout = fallback.packCallout;
+        this.packCalloutCooldown = 8.0;
+      }
+      onVerdict(fallback);
+    }, REF_JEV_TIMEOUT_MS);
+
+    if (options?.updateStatusLabel !== false) {
+      this.refereeStatus = {
+        ...this.refereeStatus,
+        status: this.refereeStatus.calls > 0 ? this.refereeStatus.status : 'connecting',
+        label: incident.incident_type === 'contact' ? 'Reviewing Hit…' : 'Reviewing Landing…',
+      };
+    }
+
     void queryRefereeJev(state, { signal: abort.signal })
       .then((result) => {
-        if (this.disposed || abort.signal.aborted) return;
-        this.refInFlight = false;
-        this.refAbort = null;
-        this.refWatchFocus = result.watchFocus;
+        if (settled || this.disposed || abort.signal.aborted) return;
+        settled = true;
+        window.clearTimeout(timer);
+        this.refIncidentAborts.delete(abort);
+        const resolved = result ?? fallbackRefereeDecision(state);
+        this.refWatchFocus = resolved.watchFocus;
         this.refereeStatus = {
-          status: 'live',
-          label: result.label,
-          latencyMs: result.latencyMs,
-          calls: this.refereeStatus.calls + 1,
-          lastError: null,
+          status: result ? 'live' : 'error',
+          label: result ? resolved.label : `${resolved.label} (Local)`,
+          latencyMs: result ? resolved.latencyMs : null,
+          calls: this.refereeStatus.calls + (result ? 1 : 0),
+          lastError: result ? null : 'Empty Jev referee response',
         };
-        if (result.packCallout && this.packCalloutCooldown <= 0) {
-          this.pendingPackCallout = result.packCallout;
+        if (resolved.packCallout && this.packCalloutCooldown <= 0) {
+          this.pendingPackCallout = resolved.packCallout;
           this.packCalloutCooldown = 8.0;
         }
-        onVerdict(result);
+        onVerdict(resolved);
       })
       .catch((err: unknown) => {
-        if (this.disposed || abort.signal.aborted) return;
-        this.refInFlight = false;
-        this.refAbort = null;
+        if (settled || this.disposed || (abort.signal.aborted && !timedOut)) return;
+        settled = true;
+        window.clearTimeout(timer);
+        this.refIncidentAborts.delete(abort);
         const msg = err instanceof Error ? err.message : String(err);
+        const fallback = fallbackRefereeDecision(state);
+        this.refWatchFocus = fallback.watchFocus;
         this.refereeStatus = {
           ...this.refereeStatus,
           status: 'error',
-          label: 'Jev Error',
+          label: `${fallback.label} (Local)`,
           lastError: msg,
         };
+        if (fallback.packCallout && this.packCalloutCooldown <= 0) {
+          this.pendingPackCallout = fallback.packCallout;
+          this.packCalloutCooldown = 8.0;
+        }
+        onVerdict(fallback);
       });
   }
 
   /**
    * Immediately reflects a Cut-Track penalty call on the Referee Jev HUD and fires
-   * an async Jev incident confirmation with the exact passed-while-OOB count.
+   * a non-aborting async Jev incident confirmation with the exact passed-while-OOB count.
    */
   reportCutTrackToRefJev(
     actor: SkaterEntity,
@@ -392,6 +446,7 @@ export class SkaterAiController {
       () => {
         // Penalty already enforced deterministically; Jev confirmation updates HUD latency & call count
       },
+      { updateStatusLabel: false },
     );
   }
 
@@ -484,7 +539,7 @@ export class SkaterAiController {
         home_total_score: homeScore,
         away_jam_points: awayJamScore,
         home_jam_points: homeJamScore,
-        score_diff_away_minus_home: awayScore + awayJamScore - (homeScore + homeJamScore),
+        score_diff_away_minus_home: awayScore - homeScore,
         away_is_lead: jammer.isLead,
         home_jammer_in_box: homeJammerInBox,
         initial_pass_done: initialPassDone,
@@ -531,28 +586,17 @@ export class SkaterAiController {
         };
 
         // Execute instant tactical maneuver once on receipt if still eligible
-        if (!jammer.inBox && jammer.stumbleTimer <= 0) {
+        if (!jammer.inBox && !jammer.fouledOut && jammer.stumbleTimer <= 0) {
           jammer.aiLateralBias = result.targetLateralM;
           if (result.callOff && jammer.isLead && !homeJammerInBox) {
             this.pendingAwayCallOff = true;
             jammer.callOffTimer = 1.4;
-          } else if (result.maneuver === 'slice_juke' && jammer.cooldowns.juke <= 0) {
-            jammer.cooldowns.juke = 2.6;
-            jammer.evadeTimer = 0.36;
-          } else if (result.maneuver === 'mohawk_spin' && jammer.cooldowns.spin <= 0) {
-            jammer.cooldowns.spin = 3.4;
-            jammer.spinTimer = 0.44;
-            jammer.evadeTimer = 0.3;
-          } else if (
-            result.maneuver === 'apex_jump' &&
-            jammer.grounded &&
-            jammer.coords.isApexZone &&
-            jammer.cooldowns.jump <= 0
-          ) {
-            jammer.cooldowns.jump = 2.2;
-            jammer.grounded = false;
-            jammer.velocity.y = APEX_JUMP_SPEED * 0.92;
-            this.particles.emitSkateDust(jammer.position, jammer.velocity, 0.9);
+          } else if (result.maneuver === 'slice_juke') {
+            this.tryAiJuke(jammer, Math.sign(result.targetLateralM - jammer.coords.lateral) || 1);
+          } else if (result.maneuver === 'mohawk_spin') {
+            this.tryAiSpin(jammer);
+          } else if (result.maneuver === 'apex_jump') {
+            this.tryAiApexJump(jammer);
           }
         }
       })
@@ -571,10 +615,12 @@ export class SkaterAiController {
   }
 
   private pollRefereeFlowJev(ctx: RefereeContextSnapshot): void {
-    if (this.disposed || this.refInFlight) return;
+    if (this.disposed || this.refFlowInFlight || this.refIncidentAborts.size > 0) return;
     const abort = new AbortController();
-    this.refAbort = abort;
-    this.refInFlight = true;
+    let timedOut = false;
+    let settled = false;
+    this.refFlowAbort = abort;
+    this.refFlowInFlight = true;
     if (this.refereeStatus.status === 'idle') {
       this.refereeStatus = { ...this.refereeStatus, status: 'connecting', label: 'Scanning pack…' };
     }
@@ -585,35 +631,67 @@ export class SkaterAiController {
       track_state: this.buildTrackState(ctx),
     };
 
+    const timer = window.setTimeout(() => {
+      if (settled || this.disposed) return;
+      timedOut = true;
+      abort.abort();
+      this.refFlowInFlight = false;
+      this.refFlowAbort = null;
+      settled = true;
+      const fallback = fallbackRefereeDecision(state);
+      this.refWatchFocus = fallback.watchFocus;
+      this.refereeStatus = {
+        ...this.refereeStatus,
+        status: 'error',
+        label: `${fallback.label} (Local)`,
+        lastError: `Referee Jev timeout (${REF_JEV_TIMEOUT_MS}ms)`,
+      };
+      if (fallback.packCallout && this.packCalloutCooldown <= 0) {
+        this.pendingPackCallout = fallback.packCallout;
+        this.packCalloutCooldown = 8.0;
+      }
+    }, REF_JEV_TIMEOUT_MS);
+
     void queryRefereeJev(state, { signal: abort.signal })
       .then((result) => {
-        if (this.disposed || abort.signal.aborted) return;
-        this.refInFlight = false;
-        this.refAbort = null;
-        this.refWatchFocus = result.watchFocus;
+        if (settled || this.disposed || abort.signal.aborted) return;
+        settled = true;
+        window.clearTimeout(timer);
+        this.refFlowInFlight = false;
+        this.refFlowAbort = null;
+        const resolved = result ?? fallbackRefereeDecision(state);
+        this.refWatchFocus = resolved.watchFocus;
         this.refereeStatus = {
-          status: 'live',
-          label: result.label,
-          latencyMs: result.latencyMs,
-          calls: this.refereeStatus.calls + 1,
-          lastError: null,
+          status: result ? 'live' : 'error',
+          label: result ? resolved.label : `${resolved.label} (Local)`,
+          latencyMs: result ? resolved.latencyMs : null,
+          calls: this.refereeStatus.calls + (result ? 1 : 0),
+          lastError: result ? null : 'Empty Jev referee response',
         };
-        if (result.packCallout && this.packCalloutCooldown <= 0) {
-          this.pendingPackCallout = result.packCallout;
+        if (resolved.packCallout && this.packCalloutCooldown <= 0) {
+          this.pendingPackCallout = resolved.packCallout;
           this.packCalloutCooldown = 8.0;
         }
       })
       .catch((err: unknown) => {
-        if (this.disposed || abort.signal.aborted) return;
-        this.refInFlight = false;
-        this.refAbort = null;
+        if (settled || this.disposed || (abort.signal.aborted && !timedOut)) return;
+        settled = true;
+        window.clearTimeout(timer);
+        this.refFlowInFlight = false;
+        this.refFlowAbort = null;
         const msg = err instanceof Error ? err.message : String(err);
+        const fallback = fallbackRefereeDecision(state);
+        this.refWatchFocus = fallback.watchFocus;
         this.refereeStatus = {
           ...this.refereeStatus,
           status: 'error',
-          label: 'Jev Error',
+          label: `${fallback.label} (Local)`,
           lastError: msg,
         };
+        if (fallback.packCallout && this.packCalloutCooldown <= 0) {
+          this.pendingPackCallout = fallback.packCallout;
+          this.packCalloutCooldown = 8.0;
+        }
       });
   }
 
@@ -659,7 +737,7 @@ export class SkaterAiController {
         away_total_score: awayScore,
         home_jam_points: homeJamScore,
         away_jam_points: awayJamScore,
-        score_diff_home_minus_away: homeScore + homeJamScore - (awayScore + awayJamScore),
+        score_diff_home_minus_away: homeScore - awayScore,
         home_is_lead: leadTeam === 'home',
         away_is_lead: leadTeam === 'away',
         away_jammer_in_box: awayJammerInBox,
@@ -751,8 +829,6 @@ export class SkaterAiController {
     packS: number,
     packFrontS: number,
     jamClock: number,
-    homeJamScore: number,
-    awayJamScore: number,
     homeScore: number,
     awayScore: number,
     leadTeam: 'home' | 'away' | null,
@@ -783,7 +859,7 @@ export class SkaterAiController {
         jam_clock_sec: Number(jamClock.toFixed(1)),
         home_is_lead: leadTeam === 'home',
         away_is_lead: leadTeam === 'away',
-        score_diff_home_minus_away: homeScore + homeJamScore - (awayScore + awayJamScore),
+        score_diff_home_minus_away: homeScore - awayScore,
         home_jammer_in_box: Boolean(homeJammer?.inBox),
         away_jammer_in_box: Boolean(awayJammer?.inBox),
         current_home_formation: homeFormation,
@@ -877,7 +953,7 @@ export class SkaterAiController {
         home_total_score: awayScore,
         away_jam_points: homeJamScore,
         home_jam_points: awayJamScore,
-        score_diff_away_minus_home: homeScore + homeJamScore - (awayScore + awayJamScore),
+        score_diff_away_minus_home: homeScore - awayScore,
         away_is_lead: homeJammer.isLead,
         home_jammer_in_box: awayJammerInBox,
         initial_pass_done: homeInitialPassDone,
@@ -923,28 +999,17 @@ export class SkaterAiController {
           lastError: null,
         };
 
-        if (!homeJammer.inBox && homeJammer.stumbleTimer <= 0) {
+        if (!homeJammer.inBox && !homeJammer.fouledOut && homeJammer.stumbleTimer <= 0) {
           homeJammer.aiLateralBias = result.targetLateralM;
           if (result.callOff && homeJammer.isLead && !awayJammerInBox) {
             this.pendingHomeCallOff = true;
             homeJammer.callOffTimer = 1.4;
-          } else if (result.maneuver === 'slice_juke' && homeJammer.cooldowns.juke <= 0) {
-            homeJammer.cooldowns.juke = 2.6;
-            homeJammer.evadeTimer = 0.36;
-          } else if (result.maneuver === 'mohawk_spin' && homeJammer.cooldowns.spin <= 0) {
-            homeJammer.cooldowns.spin = 3.4;
-            homeJammer.spinTimer = 0.44;
-            homeJammer.evadeTimer = 0.3;
-          } else if (
-            result.maneuver === 'apex_jump' &&
-            homeJammer.grounded &&
-            homeJammer.coords.isApexZone &&
-            homeJammer.cooldowns.jump <= 0
-          ) {
-            homeJammer.cooldowns.jump = 2.2;
-            homeJammer.grounded = false;
-            homeJammer.velocity.y = APEX_JUMP_SPEED * 0.92;
-            this.particles.emitSkateDust(homeJammer.position, homeJammer.velocity, 0.9);
+          } else if (result.maneuver === 'slice_juke') {
+            this.tryAiJuke(homeJammer, Math.sign(result.targetLateralM - homeJammer.coords.lateral) || 1);
+          } else if (result.maneuver === 'mohawk_spin') {
+            this.tryAiSpin(homeJammer);
+          } else if (result.maneuver === 'apex_jump') {
+            this.tryAiApexJump(homeJammer);
           }
         }
       })
@@ -985,6 +1050,7 @@ export class SkaterAiController {
   ): AiUpdateResult {
     const safeDt = Math.min(Math.max(dt, 0), 0.05);
     const hits: AiHitEvent[] = [];
+    const aiLandings: SkaterEntity[] = [];
     let awayCallOffRequested = this.pendingAwayCallOff;
     this.pendingAwayCallOff = false;
     let homeCallOffRequested = this.pendingHomeCallOff;
@@ -997,16 +1063,16 @@ export class SkaterAiController {
     this.pendingPackCallout = null;
 
     const homeBlockers = skaters.filter(
-      (s) => s.team === 'home' && !s.identity.isUser && s.identity.role !== 'jammer' && !s.inBox,
+      (s) => s.team === 'home' && !s.identity.isUser && s.identity.role !== 'jammer' && !s.inBox && !s.fouledOut,
     );
     const awayBlockers = skaters.filter(
-      (s) => s.team === 'away' && s.identity.role !== 'jammer' && !s.inBox,
+      (s) => s.team === 'away' && s.identity.role !== 'jammer' && !s.inBox && !s.fouledOut,
     );
     const userJammer =
-      skaters.find((s) => s.identity.isUser) ??
-      skaters.find((s) => s.team === 'home' && s.identity.role === 'jammer');
-    const awayJammer = skaters.find((s) => s.team === 'away' && s.identity.role === 'jammer');
-    const homeJammer = skaters.find((s) => s.team === 'home' && s.identity.role === 'jammer');
+      skaters.find((s) => s.identity.isUser && !s.fouledOut) ??
+      skaters.find((s) => s.team === 'home' && s.identity.role === 'jammer' && !s.fouledOut);
+    const awayJammer = skaters.find((s) => s.team === 'away' && s.identity.role === 'jammer' && !s.fouledOut);
+    const homeJammer = skaters.find((s) => s.team === 'home' && s.identity.role === 'jammer' && !s.fouledOut);
 
     if (isPlaying) {
       // Away blockers dynamically cycle formations to challenge the player
@@ -1042,9 +1108,9 @@ export class SkaterAiController {
         }
       }
 
-      // Schedule Referee Jev periodic flow checks (every 2.2s when no incident is in flight)
+      // Schedule Referee Jev periodic flow checks (every 2.2s when no flow check or incident is in flight)
       this.refPollTimer -= safeDt;
-      if (this.refPollTimer <= 0 && !this.refInFlight) {
+      if (this.refPollTimer <= 0 && !this.refFlowInFlight && this.refIncidentAborts.size === 0) {
         this.refPollTimer = 2.2;
         this.pollRefereeFlowJev({
           packValid,
@@ -1070,8 +1136,6 @@ export class SkaterAiController {
             packS,
             packFrontS,
             jamClock,
-            homeJamScore,
-            awayJamScore,
             homeScore,
             awayScore,
             leadTeam,
@@ -1176,8 +1240,8 @@ export class SkaterAiController {
       sk.aiCooldown = Math.max(0, sk.aiCooldown - safeDt);
       sk.rig.setHitFlash(sk.hitFlashTimer > 0);
 
-      // Seated / traveling to Penalty Box
-      if (sk.inBox) {
+      // Seated / fouled out / traveling to Penalty Box
+      if (sk.inBox || sk.fouledOut) {
         sk.position.y = Math.max(0, sk.position.y - 14 * safeDt);
         if (sk.position.y <= 0.01) {
           sk.position.y = 0;
@@ -1208,14 +1272,21 @@ export class SkaterAiController {
         continue;
       }
 
-      // Gravity/landing physics for jumping AI skaters (e.g. Away Jammer apex jump)
+      // Gravity/landing physics for jumping AI skaters (e.g. Jammer apex jump)
       if (!sk.grounded) {
         sk.velocity.y -= GRAVITY * safeDt;
         sk.position.y += sk.velocity.y * safeDt;
+
+        const midCoords = worldToTrackCoords(sk.position.x, sk.position.z);
+        if (sk.hadApexTakeoff && !midCoords.inBounds && midCoords.lateral < 0) {
+          sk.wentOverInfieldInAir = true;
+        }
+
         if (sk.position.y <= 0) {
           sk.position.y = 0;
           sk.velocity.y = 0;
           sk.grounded = true;
+          aiLandings.push(sk);
           this.particles.emitSkateDust(sk.position, sk.velocity, 0.7);
         }
       }
@@ -1226,6 +1297,7 @@ export class SkaterAiController {
         sk.position.x += sk.velocity.x * safeDt;
         sk.position.z += sk.velocity.z * safeDt;
         clampToArena(sk.position, sk.velocity);
+        keepOutsidePenaltyBox(sk);
         sk.pose = 'stumble';
         this.applyRigSync(sk, safeDt);
         continue;
@@ -1233,12 +1305,23 @@ export class SkaterAiController {
 
       if (sk.identity.role === 'jammer') {
         const opposingBlockers = sk.team === 'away' ? homeBlockers : awayBlockers;
+        const oppJammerInBox = sk.team === 'away' ? Boolean(homeJammer?.inBox) : Boolean(awayJammer?.inBox);
         const useJev =
           sk.team === 'away'
             ? this.jammerDecision !== null
             : controlMode === 'defense' && this.homeJammerDecision !== null;
         const decision = sk.team === 'away' ? this.jammerDecision : this.homeJammerDecision;
-        this.updateJammerAi(sk, opposingBlockers, packS, safeDt, useJev ? decision : null);
+        this.updateJammerAi(
+          sk,
+          opposingBlockers,
+          packS,
+          safeDt,
+          useJev ? decision : null,
+          oppJammerInBox,
+          jamClock,
+          sk.team === 'away' ? awayJamScore : homeJamScore,
+          sk.team === 'away' ? awayScore - homeScore : homeScore - awayScore,
+        );
       } else {
         // Blocker / Pivot AI
         const isHome = sk.team === 'home';
@@ -1263,55 +1346,91 @@ export class SkaterAiController {
         const baseCruise = Math.min(maxSpd, Math.max(packCruiseSpeed, 4.9));
         this.steerAlongTrack(sk, slot.s, slot.lateral, baseCruise, safeDt);
 
-        // Attempt readable legal hip checks against the opposing jammer
-        if (oppJammer && !oppJammer.inBox && sk.cooldowns.block <= 0 && sk.aiCooldown <= 0) {
-          const distToJam = Math.hypot(
-            oppJammer.position.x - sk.position.x,
-            oppJammer.position.z - sk.position.z,
-          );
-          const oppSlipping =
-            oppJammer.evadeTimer > 0 || oppJammer.spinTimer > 0 || !oppJammer.grounded;
-          const hitRange = oppJammer.identity.isUser ? 1.45 : 1.55;
-          if (distToJam < hitRange && !oppSlipping) {
+        // Attempt readable legal hip checks against the opposing jammer OR nearby opposing blockers
+        if (sk.cooldowns.block <= 0 && sk.aiCooldown <= 0) {
+          let hitTarget: SkaterEntity | null = null;
+          let bestDist = Infinity;
+
+          for (const opp of skaters) {
+            if (opp.team === sk.team || opp.inBox || opp.fouledOut) continue;
+            if (opp.evadeTimer > 0 || opp.spinTimer > 0 || !opp.grounded) continue;
+            const d = Math.hypot(opp.position.x - sk.position.x, opp.position.z - sk.position.z);
+            const range =
+              opp.identity.role === 'jammer'
+                ? opp.identity.isUser
+                  ? 1.45
+                  : 1.55
+                : 1.25;
+            if (d < range) {
+              // Prioritize opposing jammer if in range, otherwise closest opposing blocker
+              const score = opp.identity.role === 'jammer' ? d - 0.8 : d;
+              if (score < bestDist) {
+                bestDist = score;
+                hitTarget = opp;
+              }
+            }
+          }
+
+          if (hitTarget) {
             sk.cooldowns.block = 2.6 + Math.random() * 1.4;
             sk.aiCooldown = 1.2;
             sk.hitActiveTimer = 0.28;
 
-            const dx = oppJammer.position.x - sk.position.x;
-            const dz = oppJammer.position.z - sk.position.z;
+            const dx = hitTarget.position.x - sk.position.x;
+            const dz = hitTarget.position.z - sk.position.z;
             const d = Math.max(0.01, Math.hypot(dx, dz));
             const nx = dx / d;
             const nz = dz / d;
 
-            const push = oppJammer.identity.isUser ? 5.6 : 6.2;
-            oppJammer.velocity.x += nx * push;
-            oppJammer.velocity.z += nz * push;
-            oppJammer.stumbleTimer = Math.max(oppJammer.stumbleTimer, 0.32);
-            oppJammer.hitFlashTimer = 0.24;
-            oppJammer.rig.setHitFlash(true);
+            const attackerSpd = Math.hypot(sk.velocity.x, sk.velocity.z);
+            const relClosing =
+              (sk.velocity.x - hitTarget.velocity.x) * nx +
+              (sk.velocity.z - hitTarget.velocity.z) * nz;
+            const isHeavy = relClosing > 5.2 || attackerSpd > 6.4;
+
+            const push = isHeavy
+              ? hitTarget.identity.isUser
+                ? 7.8
+                : 8.6
+              : hitTarget.identity.isUser
+                ? 5.6
+                : 6.2;
+            hitTarget.velocity.x += nx * push;
+            hitTarget.velocity.z += nz * push;
+            hitTarget.stumbleTimer = Math.max(hitTarget.stumbleTimer, isHeavy ? 0.52 : 0.32);
+            hitTarget.hitFlashTimer = 0.24;
+            hitTarget.rig.setHitFlash(true);
 
             const contact = new THREE.Vector3(
-              (sk.position.x + oppJammer.position.x) * 0.5,
+              (sk.position.x + hitTarget.position.x) * 0.5,
               1.0,
-              (sk.position.z + oppJammer.position.z) * 0.5,
+              (sk.position.z + hitTarget.position.z) * 0.5,
             );
             this.tempNormal.set(nx, 0.2, nz).normalize();
-            this.particles.emitImpactSparks(contact, this.tempNormal, 0.8);
-            if (oppJammer.identity.isUser) {
-              this.sound.play('hit_light', 0.9);
+            this.particles.emitImpactSparks(contact, this.tempNormal, isHeavy ? 1.15 : 0.8);
+            if (hitTarget.identity.isUser) {
+              this.sound.play(isHeavy ? 'hit_heavy' : 'hit_light', 0.9);
             }
 
-            const oppFwdX = Math.sin(oppJammer.yaw);
-            const oppFwdZ = Math.cos(oppJammer.yaw);
+            const oppFwdX = Math.sin(hitTarget.yaw);
+            const oppFwdZ = Math.cos(hitTarget.yaw);
             const approachDotIntoBack = nx * oppFwdX + nz * oppFwdZ;
-            const isBackBlock = approachDotIntoBack > 0.72;
+            const isBackBlock = approachDotIntoBack > 0.72 && d > 0.3;
+            const skTan = getTrackTangent(sk.coords.s, this.tempTangent);
+            const isDirectionFoul =
+              sk.reverseTimer >= 0.8 &&
+              sk.stumbleTimer <= 0 &&
+              attackerSpd > 1.8 &&
+              (sk.velocity.x * skTan.x + sk.velocity.z * skTan.z) / attackerSpd < -0.65;
+
             hits.push({
               attacker: sk,
-              target: oppJammer,
+              target: hitTarget,
               approachDotIntoBack,
               isBackBlock,
               isOobBlock: !sk.coords.inBounds && sk.coords.distOutside > 0.25,
-              isHeavy: false,
+              isDirectionFoul,
+              isHeavy,
               contactPoint: contact,
             });
           }
@@ -1341,13 +1460,14 @@ export class SkaterAiController {
       this.applyRigSync(sk, safeDt);
     }
 
-    // Update 2 Zebra Referees steered by Referee Jev's watch focus
+    // Update 2 Zebra Referees — BOTH positioned inside the infield (authentic WFTDA placement,
+    // completely clear of the outside penalty box!) and steered by Referee Jev's watch focus.
     for (const ref of refs) {
       ref.signalTimer = Math.max(0, ref.signalTimer - safeDt);
       if (ref.signalTimer <= 0) ref.signal = 'none';
 
       let targetS = packS;
-      let lateral = -3.45;
+      let lateral = -3.85;
       if (ref.kind === 'inside_pack') {
         if (this.refWatchFocus === 'pack_front') targetS = packFrontS;
         else if (this.refWatchFocus === 'pack_rear') targetS = packRearS;
@@ -1357,11 +1477,13 @@ export class SkaterAiController {
           targetS = packS;
         }
       } else {
-        lateral = 3.15;
+        lateral = -2.75;
         if (this.refWatchFocus === 'away_jammer' && awayJammer && !awayJammer.inBox) {
           targetS = awayJammer.coords.s;
-        } else if (userJammer && !userJammer.inBox) {
-          targetS = userJammer.coords.s;
+        } else if (homeJammer && !homeJammer.inBox) {
+          targetS = homeJammer.coords.s;
+        } else if (awayJammer && !awayJammer.inBox) {
+          targetS = awayJammer.coords.s;
         } else {
           targetS = packS;
         }
@@ -1386,7 +1508,84 @@ export class SkaterAiController {
       ref.rig.updateAnimation(Math.min(7.5, refSpeed), safeDt, ref.signal);
     }
 
-    return { hits, awayCallOffRequested, homeCallOffRequested, jevHomeFormation, packCallout };
+    return {
+      hits,
+      aiLandings,
+      awayCallOffRequested,
+      homeCallOffRequested,
+      jevHomeFormation,
+      packCallout,
+    };
+  }
+
+  private tryAiJuke(sk: SkaterEntity, strafeDir: number): boolean {
+    if (sk.cooldowns.juke > 0 || sk.stumbleTimer > 0 || sk.stamina < 12) return false;
+    sk.cooldowns.juke = COOLDOWN_JUKE;
+    sk.evadeTimer = 0.36;
+    sk.stamina = Math.max(0, sk.stamina - 12);
+    const tan = getTrackTangent(sk.coords.s, this.tempTangent);
+    const out = getTrackOutwardNormal(sk.coords.s, this.tempOutNormal);
+    const dir = strafeDir < 0 ? -1 : 1;
+    sk.velocity.x = sk.velocity.x * 0.6 + out.x * dir * 7.8 + tan.x * 2.2;
+    sk.velocity.z = sk.velocity.z * 0.6 + out.z * dir * 7.8 + tan.z * 2.2;
+    this.particles.emitBurst(
+      this.tempTarget.set(sk.position.x, sk.position.y + 0.15, sk.position.z),
+      '#fbbf24',
+      8,
+      3.0,
+      0.8,
+      0.1,
+      0.32,
+    );
+    return true;
+  }
+
+  private tryAiSpin(sk: SkaterEntity): boolean {
+    if (sk.cooldowns.spin > 0 || sk.stumbleTimer > 0 || sk.stamina < 14) return false;
+    sk.cooldowns.spin = COOLDOWN_SPIN;
+    sk.spinTimer = 0.44;
+    sk.evadeTimer = Math.max(sk.evadeTimer, 0.32);
+    sk.stamina = Math.max(0, sk.stamina - 14);
+    const tan = getTrackTangent(sk.coords.s, this.tempTangent);
+    const spd = Math.hypot(sk.velocity.x, sk.velocity.z);
+    sk.velocity.x = tan.x * Math.max(spd, 8.8);
+    sk.velocity.z = tan.z * Math.max(spd, 8.8);
+    this.particles.emitBurst(
+      this.tempTarget.set(sk.position.x, sk.position.y + 0.7, sk.position.z),
+      '#fda4af',
+      10,
+      3.4,
+      1.0,
+      0.1,
+      0.34,
+    );
+    return true;
+  }
+
+  private tryAiApexJump(sk: SkaterEntity): boolean {
+    if (
+      !sk.grounded ||
+      sk.cooldowns.jump > 0 ||
+      sk.stumbleTimer > 0 ||
+      !sk.coords.isApexZone ||
+      !sk.coords.inBounds ||
+      sk.coords.lateral >= 0.35
+    ) {
+      return false;
+    }
+    sk.cooldowns.jump = COOLDOWN_JUMP;
+    sk.grounded = false;
+    sk.velocity.y = APEX_JUMP_SPEED;
+    sk.hadApexTakeoff = true;
+    sk.apexTakeoffS = sk.coords.s;
+    sk.apexTakeoffUnwrappedS = sk.unwrappedS;
+    sk.wentOverInfieldInAir = false;
+    const tan = getTrackTangent(sk.coords.s, this.tempTangent);
+    const boost = sk.isSprinting ? 2.4 : 1.7;
+    sk.velocity.x += tan.x * boost;
+    sk.velocity.z += tan.z * boost;
+    this.particles.emitSkateDust(sk.position, sk.velocity, 1.0);
+    return true;
   }
 
   private computeBlockerSlot(
@@ -1400,7 +1599,7 @@ export class SkaterAiController {
     sk: SkaterEntity,
   ): { s: number; lateral: number } {
     const teamOffsetS = isHome ? -1.4 : 1.4;
-    const anchorS = wrapS(packS + teamOffsetS + 1.5);
+    const anchorS = wrapS(packS + teamOffsetS);
     const jamLat =
       oppJammer && !oppJammer.inBox ? Math.max(-1.4, Math.min(1.4, oppJammer.coords.lateral)) : 0;
 
@@ -1408,7 +1607,7 @@ export class SkaterAiController {
     let slotLat = 0;
 
     if (formation === 'wall') {
-      const spread = 0.84;
+      const spread = 0.98;
       const center = (count - 1) * 0.5;
       slotLat = jamLat * 0.5 + (idx - center) * spread;
       slotS = wrapS(anchorS + (Math.abs(idx - center) > 1 ? -0.18 : 0.08));
@@ -1455,36 +1654,102 @@ export class SkaterAiController {
 
   private updateJammerAi(
     jammer: SkaterEntity,
-    _opposingBlockers: SkaterEntity[],
+    opposingBlockers: SkaterEntity[],
     packS: number,
     dt: number,
     jev: AwayJammerDecision | null,
+    oppJammerInBox: boolean,
+    jamClock: number,
+    jamScore: number,
+    scoreDiff: number,
   ): void {
-    // Follow Jev's chosen lane along the curved oval (except while airborne in a legal apex jump)
-    const targetLat = jev ? jev.targetLateralM : jammer.aiLateralBias;
-    const lookAheadS = wrapS(jammer.coords.s + 3.4);
-
     const nearPack = Math.abs(signedTrackDelta(jammer.coords.s, packS)) < 7.0;
-    const wantSprint = jev ? jev.sprint : false;
-    if (wantSprint && jammer.stamina > 12) {
+    let targetLat: number;
+    let wantSprint: boolean;
+
+    if (jev) {
+      targetLat = jev.targetLateralM;
+      wantSprint = jev.sprint;
+    } else {
+      // Capable offline/fallback heuristic: weave around blockers, use juke/spin/apex jump,
+      // and call off tactically when Lead + ahead (never throwing away a Power Jam).
+      const candidates = [-1.35, -0.68, 0, 0.68, 1.35];
+      let bestLat = jammer.coords.isTurn ? -1.1 : jammer.aiLateralBias;
+      let bestScore = -Infinity;
+
+      for (const lat of candidates) {
+        let minClear = 4.5;
+        for (const b of opposingBlockers) {
+          const ds = signedTrackDelta(jammer.coords.s, b.coords.s);
+          if (ds > -0.5 && ds < 4.8) {
+            const metric = Math.abs(lat - b.coords.lateral) + Math.max(0, ds - 0.8) * 0.28;
+            if (metric < minClear) minClear = metric;
+          }
+        }
+        const insideBonus = jammer.coords.isTurn ? -lat * 0.14 : 0;
+        const stayBonus = -Math.abs(lat - jammer.coords.lateral) * 0.06;
+        const total = minClear + insideBonus + stayBonus;
+        if (total > bestScore) {
+          bestScore = total;
+          bestLat = lat;
+        }
+      }
+
+      targetLat = bestLat;
+      jammer.aiLateralBias = bestLat;
+
+      const blockedClose = opposingBlockers.some((b) => {
+        const ds = signedTrackDelta(jammer.coords.s, b.coords.s);
+        return ds > 0.15 && ds < 2.2 && Math.abs(b.coords.lateral - jammer.coords.lateral) < 0.85;
+      });
+      wantSprint = jammer.stamina > 25 && (!blockedClose || bestScore > 1.25);
+
+      if (jammer.grounded && jammer.stumbleTimer <= 0) {
+        if (jammer.coords.isApexZone && jammer.coords.inBounds && jammer.coords.lateral < 0.35) {
+          this.tryAiApexJump(jammer);
+        } else if (blockedClose) {
+          if (bestScore >= 0.95) {
+            this.tryAiJuke(jammer, Math.sign(bestLat - jammer.coords.lateral) || 1);
+          } else {
+            this.tryAiSpin(jammer);
+          }
+        }
+      }
+
+      if (
+        jammer.isLead &&
+        !oppJammerInBox &&
+        (jamScore >= 4 || (jamClock < 25 && scoreDiff >= 0) || (jamScore >= 2 && scoreDiff > 6))
+      ) {
+        if (jammer.team === 'away') this.pendingAwayCallOff = true;
+        else this.pendingHomeCallOff = true;
+        jammer.callOffTimer = 1.4;
+      }
+    }
+
+    const lookAheadS = wrapS(jammer.coords.s + 3.4);
+    jammer.isSprinting = wantSprint && jammer.stamina > 12;
+    if (jammer.isSprinting) {
       jammer.stamina = Math.max(0, jammer.stamina - 16 * dt);
     } else {
       jammer.stamina = Math.min(jammer.maxStamina, jammer.stamina + 20 * dt);
     }
 
-    const targetSpeed = wantSprint ? (nearPack ? 8.1 : 9.1) : (nearPack ? 6.6 : 7.4);
+    const targetSpeed = jammer.isSprinting ? (nearPack ? 8.1 : 9.1) : (nearPack ? 6.6 : 7.4);
     if (!jammer.grounded) {
       jammer.position.x += jammer.velocity.x * dt;
       jammer.position.z += jammer.velocity.z * dt;
       clampToArena(jammer.position, jammer.velocity);
+      keepOutsidePenaltyBox(jammer);
       return;
     }
     this.steerAlongTrack(jammer, lookAheadS, targetLat, targetSpeed, dt);
   }
 
   /**
-   * Track-locked curved navigation: ALL velocity is built in the local (tangent, outwardNormal)
-   * frame so AI skaters smoothly hug turns and NEVER cut across the center infield.
+   * Track-locked curved steering: velocity is built in the local (tangent, outwardNormal) frame
+   * with strong inward steering near track edges, but NO hard in-bounds teleport clamping —
+   * heavy hits can knock AI skaters OOB just like the player!
    */
   private steerAlongTrack(
     sk: SkaterEntity,
@@ -1504,7 +1769,10 @@ export class SkaterAiController {
     const out = getTrackOutwardNormal(c.s, this.tempOutNormal);
 
     const vAlong = Math.max(-maxSpeed * 0.45, Math.min(maxSpeed, ds * 2.8));
-    const vLat = Math.max(-4.2, Math.min(4.2, (clampedLat - c.lateral) * 4.2));
+    // Strong inward pull when close to or outside the track edge (replaces teleport clamp)
+    const edgeExcess = Math.max(0, Math.abs(c.lateral) - (halfW - 0.25));
+    const returnBoost = edgeExcess > 0 ? Math.sign(-c.lateral) * Math.min(3.5, edgeExcess * 4.5) : 0;
+    const vLat = Math.max(-5.2, Math.min(5.2, (clampedLat - c.lateral) * 4.2 + returnBoost));
 
     let desiredVx = tan.x * vAlong + out.x * vLat;
     let desiredVz = tan.z * vAlong + out.z * vLat;
@@ -1521,27 +1789,9 @@ export class SkaterAiController {
 
     sk.position.x += sk.velocity.x * dt;
     sk.position.z += sk.velocity.z * dt;
-
-    // Strict infield & outer boundary guardrail for active non-stumbling AI skaters
-    if (sk.stumbleTimer <= 0 && !sk.inBox && sk.grounded) {
-      const after = worldToTrackCoords(sk.position.x, sk.position.z);
-      const afterHalfW = Math.max(0.8, after.width * 0.5 - 0.44);
-      if (Math.abs(after.lateral) > afterHalfW + 0.08) {
-        const safeLat = Math.max(-afterHalfW, Math.min(afterHalfW, after.lateral));
-        const clampedPos = trackToWorld(after.s, safeLat, this.tempTarget);
-        sk.position.x = clampedPos.x;
-        sk.position.z = clampedPos.z;
-        const nOut = getTrackOutwardNormal(after.s, this.tempOutNormal);
-        const radialVel = sk.velocity.x * nOut.x + sk.velocity.z * nOut.z;
-        if ((after.lateral < 0 && radialVel < 0) || (after.lateral > 0 && radialVel > 0)) {
-          sk.velocity.x -= nOut.x * radialVel;
-          sk.velocity.z -= nOut.z * radialVel;
-        }
-        sk.coords = worldToTrackCoords(sk.position.x, sk.position.z);
-      } else {
-        sk.coords = after;
-      }
-    }
+    clampToArena(sk.position, sk.velocity);
+    keepOutsidePenaltyBox(sk);
+    sk.coords = worldToTrackCoords(sk.position.x, sk.position.z);
 
     const speed = Math.hypot(sk.velocity.x, sk.velocity.z);
     if (speed > 0.35) {
@@ -1612,5 +1862,11 @@ export function getPenaltyDisplayName(type: PenaltyType): string {
       return 'OUT-OF-BOUNDS BLOCK';
     case 'multiplayer':
       return 'MULTIPLAYER BLOCK';
+    case 'out_of_play':
+      return 'OUT OF PLAY';
+    case 'direction':
+      return 'DIRECTION (CLOCKWISE)';
+    case 'failure_to_reform':
+      return 'FAILURE TO REFORM';
   }
 }

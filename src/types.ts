@@ -22,7 +22,14 @@ export type SkaterPose =
 
 export type GameMode = 'title' | 'pre_jam' | 'playing' | 'jam_summary' | 'bout_over';
 
-export type PenaltyType = 'back_block' | 'cut_track' | 'oob_block' | 'multiplayer';
+export type PenaltyType =
+  | 'back_block'
+  | 'cut_track'
+  | 'oob_block'
+  | 'multiplayer'
+  | 'out_of_play'
+  | 'direction'
+  | 'failure_to_reform';
 
 export type AudioCue =
   | 'whistle_start'
@@ -235,6 +242,11 @@ export interface UserTelemetry {
   trickName: string | null;
   trickTimer: number;
   formation: FormationId;
+  penaltiesCount: number;
+  fouledOut: boolean;
+  penaltySeated: boolean;
+  outOfPlayWarning: boolean;
+  directionWarning: boolean;
 }
 
 export interface JamSummary {
@@ -300,6 +312,7 @@ export interface HudSnapshot {
   user: UserTelemetry;
   cooldowns: TrickCooldowns;
   radar: RadarBlip[];
+  radarReferees: Array<{ id: string; role: 'jam_ref' | 'pack_ref'; x: number; z: number; yaw: number }>;
   homePalette: TeamPalette;
   awayPalette: TeamPalette;
   prompts: ActionPrompt[];

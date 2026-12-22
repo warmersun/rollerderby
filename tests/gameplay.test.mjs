@@ -25,7 +25,7 @@ function lineup() {
   const roster = generateBoutRoster('Test', '13', 42);
   const skaters = [...roster.home.skaters, ...roster.away.skaters].map((identity) => ({
     id: identity.id, identity, team: identity.team, canonicalRole: identity.role,
-    rig: { group: new Group(), setHelmetCover: noop, setHitFlash: noop, setLeadGlow: noop,
+    rig: { group: new Group(), setHelmetCover: noop, recoil: noop, setLeadGlow: noop,
       updateAnimation: noop, setWheelSpeed: noop },
     position: new Vector3(), velocity: new Vector3(), maxStamina: 100,
     aiCooldown: 0.5, aiLateralBias: 0, penaltiesCount: 0,
@@ -70,6 +70,30 @@ test('pivot stays with a rolling pack through turns, sprints and formation chang
   assert.ok(engine.homeJamPenalties + engine.awayJamPenalties < 3);
   player.dispose();
   ai.dispose();
+});
+
+test('a fast bump sends shoulders apart without applying a stun or retriggering at rest', (t) => {
+  const { skaters } = lineup();
+  const a = skaters.find((sk) => sk.team === 'home');
+  const b = skaters.find((sk) => sk.team === 'away');
+  const left = t.mock.method(a.rig, 'recoil');
+  const right = t.mock.method(b.rig, 'recoil');
+  b.position.copy(a.position);
+  b.position.x += 0.7;
+  a.velocity.set(3, 0, 0);
+  b.velocity.set(-3, 0, 0);
+  resolveSkaterCollisions([a, b]);
+  assert.equal(left.mock.calls[0].arguments[0], -1);
+  assert.equal(right.mock.calls[0].arguments[0], 1);
+  for (const sk of [a, b]) {
+    assert.equal(sk.rig.recoil.mock.calls[0].arguments[2], 'bump');
+    assert.equal(sk.hitRecoveryTimer, 0);
+    assert.equal(sk.stumbleTimer, 0);
+    sk.velocity.set(0, 0, 0);
+  }
+  resolveSkaterCollisions([a, b]);
+  assert.equal(left.mock.callCount(), 1);
+  assert.equal(right.mock.callCount(), 1);
 });
 
 test('a delayed call cannot reset a box timer or stack penalties on a queued blocker', () => {

@@ -21,12 +21,6 @@ interface ArmRig {
   elbowPivot: THREE.Group;
 }
 
-interface FlashTarget {
-  mat: THREE.MeshStandardMaterial;
-  baseHex: number;
-  baseIntensity: number;
-}
-
 function hashString(str: string): number {
   let h = 2166136261 >>> 0;
   for (let i = 0; i < str.length; i++) {
@@ -689,21 +683,8 @@ function buildHumanFrame(opts: {
     return d;
   };
 
-  const flashTargets: FlashTarget[] = [];
-  const makeMat = (
-    params: THREE.MeshStandardMaterialParameters,
-    flashable = false,
-  ): THREE.MeshStandardMaterial => {
-    const mat = track(new THREE.MeshStandardMaterial(params));
-    if (flashable) {
-      flashTargets.push({
-        mat,
-        baseHex: mat.emissive.getHex(),
-        baseIntensity: mat.emissiveIntensity,
-      });
-    }
-    return mat;
-  };
+  const makeMat = (params: THREE.MeshStandardMaterialParameters) =>
+    track(new THREE.MeshStandardMaterial(params));
 
   const shadowify = (mesh: THREE.Mesh, cast = true, receive = true): THREE.Mesh => {
     mesh.castShadow = cast;
@@ -716,12 +697,12 @@ function buildHumanFrame(opts: {
   root.add(rigBody);
 
   // Materials
-  const jerseyMat = makeMat({ map: opts.jerseyTex, roughness: 0.68, metalness: 0.04 }, true);
-  const shortsMat = makeMat({ color: opts.shortsColor, roughness: 0.78, metalness: 0.04 }, true);
-  const skinMat = makeMat({ color: opts.skinTone, roughness: 0.66, metalness: 0.0 }, true);
+  const jerseyMat = makeMat({ map: opts.jerseyTex, roughness: 0.68, metalness: 0.04 });
+  const shortsMat = makeMat({ color: opts.shortsColor, roughness: 0.78, metalness: 0.04 });
+  const skinMat = makeMat({ color: opts.skinTone, roughness: 0.66, metalness: 0.0 });
   const sockMat = makeMat({ map: opts.sockTex, roughness: 0.85, metalness: 0.0 });
   const padFoamMat = makeMat({ color: 0x18181b, roughness: 0.88, metalness: 0.05 });
-  const padShellMat = makeMat({ color: opts.padShellColor, roughness: 0.34, metalness: 0.12 }, true);
+  const padShellMat = makeMat({ color: opts.padShellColor, roughness: 0.34, metalness: 0.12 });
   const bootMat = makeMat({ color: opts.bootColor, roughness: 0.42, metalness: 0.08 });
   const soleMat = makeMat({ color: 0x0f172a, roughness: 0.72, metalness: 0.05 });
   const plateMat = makeMat({ color: 0xcbd5e1, roughness: 0.25, metalness: 0.85 });
@@ -731,10 +712,7 @@ function buildHumanFrame(opts: {
   const stripeMat = makeMat({ color: opts.accentColor, roughness: 0.4, metalness: 0.12 });
   const hairMat = makeMat({ color: opts.hairColor, roughness: 0.78, metalness: 0.05 });
   const tieMat = makeMat({ color: opts.helmetSecondary, roughness: 0.4, metalness: 0.15 });
-  const helmetBaseMat = makeMat(
-    { color: opts.helmetPrimary, roughness: 0.26, metalness: 0.2 },
-    true,
-  );
+  const helmetBaseMat = makeMat({ color: opts.helmetPrimary, roughness: 0.26, metalness: 0.2 });
   const visorMat = makeMat({ color: 0x0f172a, roughness: 0.32, metalness: 0.25 });
 
   // Pelvis pivot sits at y = 0.90 m (upper thigh 0.40 + lower shin 0.31 + skate ankle cuff 0.19 = 0.90!)
@@ -825,7 +803,7 @@ function buildHumanFrame(opts: {
     color: opts.isReferee ? 0x0f172a : opts.helmetPrimary,
     roughness: 0.62,
     metalness: 0.06,
-  }, true);
+  });
   const shoulderBridge = shadowify(new THREE.Mesh(new THREE.CapsuleGeometry(0.088, 0.28, 8, 12), shoulderCapMat));
   shoulderBridge.rotation.z = Math.PI * 0.5;
   shoulderBridge.scale.set(1.0, 1.0, 1.12);
@@ -1000,7 +978,6 @@ function buildHumanFrame(opts: {
     rightLeg,
     leftArm,
     rightArm,
-    flashTargets,
     track,
     disposables,
     shadowify,
@@ -1244,7 +1221,8 @@ export function createSkaterRig(identity: SkaterIdentity, palette: TeamPalette):
   let currentRole: SkaterRole = identity.role;
   let userRingActive = identity.isUser;
   let leadActive = false;
-  let hitFlashActive = false;
+  let recoilPitch = 0;
+  let recoilRoll = 0;
   let wheelSpeed = 0;
   let targetTurnLean = 0;
   let animTime = (hash % 100) * 0.0628;
@@ -1279,18 +1257,14 @@ export function createSkaterRig(identity: SkaterIdentity, palette: TeamPalette):
     syncJammerIndicators();
   };
 
-  const setHitFlash = (active: boolean): void => {
-    if (hitFlashActive === active) return;
-    hitFlashActive = active;
-    for (const target of frame.flashTargets) {
-      if (active) {
-        target.mat.emissive.setHex(0xffffff);
-        target.mat.emissiveIntensity = 0.68;
-      } else {
-        target.mat.emissive.setHex(target.baseHex);
-        target.mat.emissiveIntensity = target.baseIntensity;
-      }
-    }
+  // Project the shove onto the skater's forward and sideways axes. Replace,
+  // rather than add, so several simultaneous checks can't tip her over.
+  const recoil: SkaterRig['recoil'] = (nx, nz, impact) => {
+    const strength = impact === 'heavy' ? 0.38 : impact === 'light' ? 0.25 : 0.12;
+    const sin = Math.sin(frame.root.rotation.y);
+    const cos = Math.cos(frame.root.rotation.y);
+    recoilPitch = (nx * sin + nz * cos) * strength;
+    recoilRoll = (nz * sin - nx * cos) * strength;
   };
 
   const setWheelSpeed = (speed: number): void => {
@@ -1608,6 +1582,13 @@ export function createSkaterRig(identity: SkaterIdentity, palette: TeamPalette):
       }
     }
 
+    // Only the upper body reacts; the skates and team markers stay anchored.
+    torsoX += recoilPitch;
+    torsoZ += recoilRoll;
+    const decay = Math.exp(-12 * safeDt);
+    recoilPitch *= decay;
+    recoilRoll *= decay;
+
     // Smooth exponential blending for fluid motion
     const blend = Math.min(1, safeDt * 14);
     const lerp = (cur: number, target: number) => cur + (target - cur) * blend;
@@ -1659,7 +1640,7 @@ export function createSkaterRig(identity: SkaterIdentity, palette: TeamPalette):
     setHelmetCover,
     setLeadGlow,
     setUserRing,
-    setHitFlash,
+    recoil,
     setWheelSpeed,
     setTurnLean,
     updateAnimation,

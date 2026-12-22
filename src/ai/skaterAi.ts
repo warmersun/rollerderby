@@ -1360,9 +1360,8 @@ export class SkaterAiController {
       sk.hitActiveTimer = Math.max(0, sk.hitActiveTimer - safeDt);
       sk.stumbleTimer = Math.max(0, sk.stumbleTimer - safeDt);
       sk.callOffTimer = Math.max(0, sk.callOffTimer - safeDt);
-      sk.hitFlashTimer = Math.max(0, sk.hitFlashTimer - safeDt);
+      sk.hitRecoveryTimer = Math.max(0, sk.hitRecoveryTimer - safeDt);
       sk.aiCooldown = Math.max(0, sk.aiCooldown - safeDt);
-      sk.rig.setHitFlash(sk.hitFlashTimer > 0);
 
       // Seated / fouled out / traveling to Penalty Box
       if (sk.inBox || sk.fouledOut) {
@@ -1490,7 +1489,7 @@ export class SkaterAiController {
           const clearingLane = allyJammer && allyGap > 0 && allyGap < 3.5;
           for (const opp of skaters) {
             if (opp.team === sk.team || opp.inBox || opp.fouledOut) continue;
-            if (!opp.coords.inBounds || opp.stumbleTimer > 0 || opp.hitFlashTimer > 0) continue;
+            if (!opp.coords.inBounds || opp.stumbleTimer > 0 || opp.hitRecoveryTimer > 0) continue;
             if (opp.identity.role !== 'jammer' &&
                 (!clearingLane || Math.abs(opp.coords.lateral - allyJammer.coords.lateral) > 0.9)) continue;
             if (opp.evadeTimer > 0 || opp.spinTimer > 0 || !opp.grounded) continue;
@@ -1543,8 +1542,8 @@ export class SkaterAiController {
             hitTarget.velocity.x += nx * push;
             hitTarget.velocity.z += nz * push;
             hitTarget.stumbleTimer = isHeavy ? 0.4 : 0.22;
-            hitTarget.hitFlashTimer = 0.5;
-            hitTarget.rig.setHitFlash(true);
+            hitTarget.hitRecoveryTimer = 0.5;
+            hitTarget.rig.recoil(nx, nz, isHeavy ? 'heavy' : 'light');
 
             const contact = new THREE.Vector3(
               (sk.position.x + hitTarget.position.x) * 0.5,

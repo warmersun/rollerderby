@@ -91,7 +91,7 @@ export interface SkaterRig {
   setHelmetCover(role: SkaterRole): void;
   setLeadGlow(active: boolean): void;
   setUserRing(active: boolean): void;
-  setHitFlash(active: boolean): void;
+  recoil(nx: number, nz: number, impact: 'bump' | 'light' | 'heavy'): void;
   setWheelSpeed(speed: number): void;
   setTurnLean?(leanRad: number): void;
   updateAnimation(pose: SkaterPose, dt: number, intensity?: number, phase?: number): void;

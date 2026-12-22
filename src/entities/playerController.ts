@@ -53,7 +53,7 @@ export interface SkaterEntity {
   lastPenalty: PenaltyType | null;
   pose: SkaterPose;
   stumbleTimer: number;
-  hitFlashTimer: number;
+  hitRecoveryTimer: number;
   evadeTimer: number;
   spinTimer: number;
   hitActiveTimer: number;
@@ -220,7 +220,7 @@ function checkPassiveFoul(
   const last = passiveFoulCooldown.get(attacker) ?? 0;
   if (now - last < 1200) return;
 
-  if (attacker.stumbleTimer > 0 || attacker.hitFlashTimer > 0) return;
+  if (attacker.stumbleTimer > 0 || attacker.hitRecoveryTimer > 0) return;
 
   const spd = Math.hypot(attacker.velocity.x, attacker.velocity.z);
   if (spd < 1.2) return;
@@ -324,8 +324,10 @@ export function resolveSkaterCollisions(
         b.velocity.x += nx * impulse * (bSlip ? 0.4 : 1);
         b.velocity.z += nz * impulse * (bSlip ? 0.4 : 1);
 
-        if (onGlancingContact && relNormal < -3.0 && !aSlip && !bSlip) {
-          onGlancingContact(a, b, temp);
+        if (relNormal < -3.0 && !aSlip && !bSlip) {
+          if (a.stumbleTimer <= 0) a.rig.recoil(-nx, -nz, 'bump');
+          if (b.stumbleTimer <= 0) b.rig.recoil(nx, nz, 'bump');
+          onGlancingContact?.(a, b, temp);
         }
       }
 
@@ -525,10 +527,8 @@ export class PlayerController {
     user.hitActiveTimer = Math.max(0, user.hitActiveTimer - safeDt);
     user.stumbleTimer = Math.max(0, user.stumbleTimer - safeDt);
     user.callOffTimer = Math.max(0, user.callOffTimer - safeDt);
-    user.hitFlashTimer = Math.max(0, user.hitFlashTimer - safeDt);
+    user.hitRecoveryTimer = Math.max(0, user.hitRecoveryTimer - safeDt);
     this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - safeDt);
-
-    user.rig.setHitFlash(user.hitFlashTimer > 0);
 
     // If in Penalty Box, auto-skate briskly to assigned chair and sit facing the track
     if (user.inBox) {
@@ -881,8 +881,8 @@ export class PlayerController {
           other.velocity.x += nx * power;
           other.velocity.z += nz * power;
           other.stumbleTimer = Math.max(other.stumbleTimer, isHeavy ? 0.65 : 0.42);
-          other.hitFlashTimer = 0.28;
-          other.rig.setHitFlash(true);
+          other.hitRecoveryTimer = 0.28;
+          other.rig.recoil(nx, nz, isHeavy ? 'heavy' : 'light');
 
           const contact = new THREE.Vector3(
             (user.position.x + other.position.x) * 0.5,

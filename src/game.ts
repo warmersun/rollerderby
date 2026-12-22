@@ -277,7 +277,7 @@ export class RollerDerbyGame {
           lastPenalty: null,
           pose: 'idle',
           stumbleTimer: 0,
-          hitFlashTimer: 0,
+          hitRecoveryTimer: 0,
           evadeTimer: 0,
           spinTimer: 0,
           hitActiveTimer: 0,
@@ -1074,7 +1074,6 @@ export class RollerDerbyGame {
 
       for (const h of aiRes.hits) {
         if (h.target.identity.isUser) {
-          this.hud.triggerHitFlash();
           this.cameraRig.addShake(0.45);
         }
         if (h.isHeavy || h.isBackBlock || h.isOobBlock || h.isDirectionFoul) {

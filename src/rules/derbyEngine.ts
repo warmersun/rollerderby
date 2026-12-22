@@ -525,8 +525,7 @@ export class DerbyEngine {
       sk.spinTimer = 0;
       sk.hitActiveTimer = 0;
       sk.callOffTimer = 0;
-      sk.hitFlashTimer = 0;
-      sk.rig.setHitFlash(false);
+      sk.hitRecoveryTimer = 0;
       sk.stamina = sk.maxStamina;
       if (carryoverIds.has(sk.id)) {
         this.seatCarryoverSkater(sk, skaters);

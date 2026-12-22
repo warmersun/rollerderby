@@ -1453,43 +1453,64 @@ export class SkaterAiController {
           idx < 0 ? 0 : idx,
           squad.length,
           packS,
+          packValid,
           isHome,
           oppJammer,
           allyJammer,
           sk,
+          skaters,
         );
 
         const maxSpd = formation === 'sweep' && isHome ? 6.6 : oppJammer ? 6.2 : 5.4;
         const baseCruise = Math.min(maxSpd, Math.max(packCruiseSpeed, 4.9));
         this.steerAlongTrack(sk, slot.s, slot.lateral, baseCruise, safeDt);
 
-        // Attempt readable legal hip checks against the opposing jammer OR nearby opposing blockers
-        if (sk.cooldowns.block <= 0 && sk.aiCooldown <= 0) {
+        // Attempt readable legal hip checks against the opposing jammer OR nearby opposing blockers.
+        // Only initiate when legally in bounds, in play, moving CCW, and NOT stumbling.
+        if (
+          sk.cooldowns.block <= 0 &&
+          sk.aiCooldown <= 0 &&
+          sk.coords.inBounds &&
+          sk.outOfPlayTimer <= 0 &&
+          sk.reverseTimer <= 0 &&
+          sk.stumbleTimer <= 0
+        ) {
           let hitTarget: SkaterEntity | null = null;
           let bestDist = Infinity;
 
           for (const opp of skaters) {
             if (opp.team === sk.team || opp.inBox || opp.fouledOut) continue;
             if (opp.evadeTimer > 0 || opp.spinTimer > 0 || !opp.grounded) continue;
-            const d = Math.hypot(opp.position.x - sk.position.x, opp.position.z - sk.position.z);
+            const dxC = opp.position.x - sk.position.x;
+            const dzC = opp.position.z - sk.position.z;
+            const d = Math.hypot(dxC, dzC);
             const range =
               opp.identity.role === 'jammer'
                 ? opp.identity.isUser
                   ? 1.45
                   : 1.55
                 : 1.25;
-            if (d < range) {
-              // Prioritize opposing jammer if in range, otherwise closest opposing blocker
-              const score = opp.identity.role === 'jammer' ? d - 0.8 : d;
-              if (score < bestDist) {
-                bestDist = score;
-                hitTarget = opp;
-              }
+            if (d >= range) continue;
+
+            // Skip targets facing directly away so AI blockers don't intentionally throw back blocks
+            const invD = 1 / Math.max(0.01, d);
+            const approachDotCand =
+              dxC * invD * Math.sin(opp.yaw) + dzC * invD * Math.cos(opp.yaw);
+            if (approachDotCand > 0.62) continue;
+
+            // Prioritize opposing jammer if in range, otherwise closest opposing blocker
+            const score = opp.identity.role === 'jammer' ? d - 0.8 : d;
+            if (score < bestDist) {
+              bestDist = score;
+              hitTarget = opp;
             }
           }
 
           if (hitTarget) {
-            sk.cooldowns.block = 2.6 + Math.random() * 1.4;
+            sk.cooldowns.block =
+              hitTarget.identity.role === 'jammer'
+                ? 2.6 + Math.random() * 1.4
+                : 4.2 + Math.random() * 1.8;
             sk.aiCooldown = 1.2;
             sk.hitActiveTimer = 0.28;
 
@@ -1710,12 +1731,47 @@ export class SkaterAiController {
     idx: number,
     count: number,
     packS: number,
+    packValid: boolean,
     isHome: boolean,
     oppJammer: SkaterEntity | undefined,
     allyJammer: SkaterEntity | undefined,
     sk: SkaterEntity,
+    allSkaters: SkaterEntity[],
   ): { s: number; lateral: number } {
-    const teamOffsetS = isHome ? -1.4 : 1.4;
+    // When NO PACK, actively converge on the mean blocker position to reform immediately
+    if (!packValid) {
+      const activeBlockers = allSkaters.filter(
+        (b) => !b.inBox && !b.fouledOut && b.identity.role !== 'jammer' && b.coords.inBounds,
+      );
+      let reformS = packS;
+      if (activeBlockers.length > 0) {
+        let sumDelta = 0;
+        for (const b of activeBlockers) {
+          sumDelta += signedTrackDelta(packS, b.coords.s);
+        }
+        reformS = wrapS(packS + sumDelta / activeBlockers.length);
+      }
+      const center = (count - 1) * 0.5;
+      const spread = 0.88;
+      const slotLat = Math.max(-1.1, Math.min(1.1, (idx - center) * spread));
+      return {
+        s: wrapS(reformS + (isHome ? -0.55 : 0.55)),
+        lateral: slotLat,
+      };
+    }
+
+    // If out of play or drifting near the engagement zone edge, sprint back to the pack
+    const distFromPack = Math.abs(signedTrackDelta(packS, sk.coords.s));
+    if (sk.outOfPlayTimer > 0 || distFromPack > 5.2) {
+      const center = (count - 1) * 0.5;
+      return {
+        s: packS,
+        lateral: Math.max(-1.0, Math.min(1.0, (idx - center) * 0.85)),
+      };
+    }
+
+    // Keep Home and Away walls tightly linked (1.7m separation < 3.048m PACK_PROXIMITY_M)
+    const teamOffsetS = isHome ? -0.85 : 0.85;
     const anchorS = wrapS(packS + teamOffsetS);
     const jamLat =
       oppJammer && !oppJammer.inBox ? Math.max(-1.4, Math.min(1.4, oppJammer.coords.lateral)) : 0;
@@ -1739,22 +1795,31 @@ export class SkaterAiController {
         slotS = wrapS(anchorS + 0.3);
         slotLat = jamLat * 0.45 + 0.9;
       } else {
-        slotS = wrapS((allyJammer ? allyJammer.coords.s : anchorS) + 2.2);
+        const rawOffS = (allyJammer ? allyJammer.coords.s : anchorS) + 2.2;
+        const clampedOffDelta = Math.max(-4.6, Math.min(4.6, signedTrackDelta(packS, rawOffS)));
+        slotS = wrapS(packS + clampedOffDelta);
         slotLat = allyJammer ? -Math.sign(allyJammer.coords.lateral || 1) * 0.85 : 1.05;
       }
     } else if (formation === 'bridge') {
+      // Compact bridge spanning ~2.5m so it stays linked inside 3.048m pack proximity
       if (idx < 2) {
-        slotS = wrapS(packS + (isHome ? -3.4 : 3.4));
+        slotS = wrapS(packS + (isHome ? -1.35 : 1.35));
         slotLat = idx === 0 ? -0.75 : 0.75;
       } else {
-        slotS = wrapS(packS + (isHome ? 2.6 : -2.6));
+        slotS = wrapS(packS + (isHome ? 1.15 : -1.15));
         slotLat = (idx === 2 ? -0.85 : 0.85) + jamLat * 0.3;
       }
     } else {
       const leadS = allyJammer ? allyJammer.coords.s : packS;
-      slotS = wrapS(leadS + 2.8 + (idx % 2) * 1.1);
+      const rawSweepS = leadS + 2.6 + (idx % 2) * 1.0;
+      const clampedSweepDelta = Math.max(-4.6, Math.min(4.6, signedTrackDelta(packS, rawSweepS)));
+      slotS = wrapS(packS + clampedSweepDelta);
       slotLat = idx < 2 ? -1.1 + idx * 0.65 : 0.5 + (idx - 2) * 0.65;
     }
+
+    // Safety clamp keeping every blocker slot comfortably inside the 20 ft (6.096 m) engagement zone
+    const finalDelta = Math.max(-4.6, Math.min(4.6, signedTrackDelta(packS, slotS)));
+    slotS = wrapS(packS + finalDelta);
 
     slotLat = Math.max(-1.48, Math.min(1.48, slotLat + sk.aiLateralBias * 0.12));
 
@@ -1885,11 +1950,16 @@ export class SkaterAiController {
     const tan = getTrackTangent(tanSampleS, this.tempTangent);
     const out = getTrackOutwardNormal(c.s, this.tempOutNormal);
 
-    const vAlong = Math.max(-maxSpeed * 0.45, Math.min(maxSpeed, ds * 2.8));
+    let vAlong = Math.max(-maxSpeed * 0.45, Math.min(maxSpeed, ds * 2.8));
     // Strong inward pull when close to or outside the track edge (replaces teleport clamp)
     const edgeExcess = Math.max(0, Math.abs(c.lateral) - (halfW - 0.25));
-    const returnBoost = edgeExcess > 0 ? Math.sign(-c.lateral) * Math.min(3.5, edgeExcess * 4.5) : 0;
-    const vLat = Math.max(-5.2, Math.min(5.2, (clampedLat - c.lateral) * 4.2 + returnBoost));
+    let returnBoost = edgeExcess > 0 ? Math.sign(-c.lateral) * Math.min(3.5, edgeExcess * 4.5) : 0;
+    // If bumped OOB with opponents ahead, yield forward speed and re-enter behind them (avoid cut_track)
+    if (sk.oobActive && sk.oobAheadIds.size > 0) {
+      vAlong = Math.min(vAlong, 0.8);
+      returnBoost *= 1.65;
+    }
+    const vLat = Math.max(-5.8, Math.min(5.8, (clampedLat - c.lateral) * 4.2 + returnBoost));
 
     let desiredVx = tan.x * vAlong + out.x * vLat;
     let desiredVz = tan.z * vAlong + out.z * vLat;

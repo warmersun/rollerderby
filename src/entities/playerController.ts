@@ -218,15 +218,21 @@ function checkPassiveFoul(
   const last = passiveFoulCooldown.get(attacker) ?? 0;
   if (now - last < 1200) return;
 
-  if (attacker.stumbleTimer > 0) return;
+  if (attacker.stumbleTimer > 0 || attacker.hitFlashTimer > 0) return;
 
   const spd = Math.hypot(attacker.velocity.x, attacker.velocity.z);
   if (spd < 1.2) return;
 
-  if (!attacker.coords.inBounds && attacker.coords.distOutside > 0.25) {
-    passiveFoulCooldown.set(attacker, now);
-    onPassiveFoul(attacker, target, 'oob_block', point.clone());
-    return;
+  if (!attacker.coords.inBounds && attacker.coords.distOutside > 0.45 && spd > 2.4) {
+    const dx = target.position.x - attacker.position.x;
+    const dz = target.position.z - attacker.position.z;
+    const dist = Math.max(0.01, Math.hypot(dx, dz));
+    const towardDot = (dx * attacker.velocity.x + dz * attacker.velocity.z) / (dist * spd);
+    if (towardDot > 0.45) {
+      passiveFoulCooldown.set(attacker, now);
+      onPassiveFoul(attacker, target, 'oob_block', point.clone());
+      return;
+    }
   }
 
   // Only flag passive clockwise contact when the skater has ALREADY been moving clockwise
@@ -837,8 +843,8 @@ export class PlayerController {
           const otherFwdX = Math.sin(other.yaw);
           const otherFwdZ = Math.cos(other.yaw);
           const approachDot = nx * otherFwdX + nz * otherFwdZ;
-          const isBackBlock = approachDot > 0.72 && dist > 0.3;
-          const isOobBlock = !user.coords.inBounds && user.coords.distOutside > 0.25;
+          const isBackBlock = approachDot > 0.76 && dist > 0.3;
+          const isOobBlock = !user.coords.inBounds && user.coords.distOutside > 0.35;
           const isDirectionFoul = isClockwiseLunge;
           const isHeavy = user.isSprinting || horizSpeed > 6.5;
 

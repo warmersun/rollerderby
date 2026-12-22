@@ -656,13 +656,13 @@ export function fallbackRefereeDecision(state: RefereeJevState): RefereeJevResul
     } else if (incident.is_out_of_play) {
       foulCategory = 'out_of_play';
       foulProb = 0.92;
-    } else if (incident.incident_type === 'contact' && incident.approach_dot_into_back >= 0.72) {
+    } else if (incident.incident_type === 'contact' && incident.approach_dot_into_back >= 0.78) {
       foulCategory = 'back_block';
       foulProb = 0.92;
     } else if (
       incident.incident_type === 'contact' &&
       !incident.actor_in_bounds &&
-      incident.actor_dist_outside_m > 0.25
+      incident.actor_dist_outside_m > 0.4
     ) {
       foulCategory = 'oob_block';
       foulProb = 0.9;

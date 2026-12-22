@@ -29,12 +29,12 @@ export const PRE_JAM_COUNTDOWN_SEC = 2.2;
 export const PENALTY_BOX_SECONDS = 30.0; // Uniform WFTDA 30s penalty box serve time
 const JAMMER_MIN_SWAP_SECONDS = 10.0; // WFTDA jammer box swap minimum serve time
 const STAR_PASS_PROXIMITY_M = 1.6;
-const OUT_OF_PLAY_WARN_SEC = 1.5;
-const OUT_OF_PLAY_PENALTY_SEC = 3.5;
-const REVERSE_SPEED_THRESHOLD = -1.2;
-const REVERSE_WARN_SEC = 1.0;
-const REVERSE_PENALTY_SEC = 2.0;
-const NO_PACK_PENALTY_SEC = 3.5;
+const OUT_OF_PLAY_WARN_SEC = 2.5;
+const OUT_OF_PLAY_PENALTY_SEC = 6.0;
+const REVERSE_SPEED_THRESHOLD = -1.6;
+const REVERSE_WARN_SEC = 1.5;
+const REVERSE_PENALTY_SEC = 3.2;
+const NO_PACK_PENALTY_SEC = 7.0;
 
 export interface PersistentStats {
   apexJumps: number;
@@ -340,12 +340,14 @@ export class DerbyEngine {
         sk.boxSeatIndex = 2;
         sk.boxQueued = false;
       } else {
+        // Carryover 3rd blocker stays queued on the track until a blocker chair opens
+        sk.inBox = false;
         sk.boxSeatIndex = -1;
         sk.boxQueued = true;
       }
     }
 
-    if (!sk.boxQueued) {
+    if (sk.inBox && !sk.boxQueued) {
       const seat = seats.find((st) => st.index === sk.boxSeatIndex) ?? seats[0];
       sk.position.copy(seat.position);
       sk.yaw = seat.yaw;
@@ -396,8 +398,8 @@ export class DerbyEngine {
     // Carry over active penalties across jam ends; keep penalized skaters seated in their chairs
     const carryoverIds = new Set<string>();
     for (const sk of skaters) {
-      if (!sk.fouledOut && sk.inBox && sk.boxTimer > 0) {
-        carryoverIds.add(sk.id);
+      if (!sk.fouledOut && (sk.inBox || sk.boxQueued) && sk.boxTimer > 0) {
+        if (sk.inBox) carryoverIds.add(sk.id);
       } else if (!sk.fouledOut) {
         sk.inBox = false;
         sk.boxQueued = false;
@@ -723,7 +725,7 @@ export class DerbyEngine {
         .map((o) => o.boxSeatIndex),
     );
     const queued = allSkaters.filter(
-      (o) => o.team === team && o.inBox && !o.fouledOut && o.boxQueued,
+      (o) => o.team === team && o.boxQueued && !o.inBox && !o.fouledOut,
     );
     const seats = getPenaltyBoxSeats(team);
     for (const sk of queued) {
@@ -732,15 +734,16 @@ export class DerbyEngine {
       else if (!taken.has(2)) seatIdx = 2;
       if (seatIdx < 0) break;
       taken.add(seatIdx);
+      sk.inBox = true;
       sk.boxQueued = false;
       sk.boxSeatIndex = seatIdx;
+      sk.boxServedStart = -1;
       const seat = seats.find((st) => st.index === seatIdx);
       if (seat) {
         sk.position.copy(seat.position);
         sk.yaw = seat.yaw;
       }
       sk.pose = 'box';
-      sk.boxServedStart = this.simTime;
       sk.rig.group.position.copy(sk.position);
       sk.rig.group.rotation.set(0, sk.yaw, 0);
     }
@@ -889,19 +892,19 @@ export class DerbyEngine {
       const oppTeam: TeamSide = sk.team === 'home' ? 'away' : 'home';
       const oppActive = skaters.filter((o) => o.team === oppTeam && !o.inBox && !o.fouledOut);
 
-      // Stepping or launching out of bounds (both lateral < 0 inside AND lateral > 0 outside)
-      if (sk.wasInBounds && !sk.coords.inBounds) {
+      // Stepping or launching meaningfully out of bounds (both lateral < 0 inside AND lateral > 0 outside)
+      if (sk.wasInBounds && !sk.coords.inBounds && sk.coords.distOutside > 0.18) {
         sk.oobActive = true;
         sk.oobBypassTimer = 0;
         sk.oobAheadIds.clear();
         for (const o of oppActive) {
-          if (o.unwrappedS > sk.unwrappedS - 0.35) {
+          if (o.unwrappedS > sk.unwrappedS + 0.2) {
             sk.oobAheadIds.add(o.id);
           }
         }
       }
 
-      // While out of bounds grounded: catch blatant mid-bypass cutting immediately
+      // While out of bounds grounded: only catch blatant deep shortcuts before re-entry
       if (!sk.coords.inBounds && sk.oobActive && sk.grounded) {
         let overtakenWhileOob = 0;
         for (const o of oppActive) {
@@ -909,25 +912,22 @@ export class DerbyEngine {
             overtakenWhileOob++;
           }
         }
-        if (overtakenWhileOob >= 1 && sk.coords.distOutside > 0.6) {
+        if (overtakenWhileOob >= 2 && sk.coords.distOutside > 1.4) {
           sk.oobBypassTimer += safeDt;
         }
-        if (
-          overtakenWhileOob >= 2 ||
-          (overtakenWhileOob >= 1 && sk.coords.distOutside > 0.6 && sk.oobBypassTimer >= 0.45)
-        ) {
+        if (overtakenWhileOob >= 2 && sk.coords.distOutside > 1.4 && sk.oobBypassTimer >= 1.4) {
           const pen = this.issuePenalty(sk, skaters, 'cut_track');
           events.push({ ...pen, penaltyCountPassed: overtakenWhileOob });
           continue;
         }
       }
 
-      // Re-entering in bounds grounded: if ANY opposing skater who was ahead is now behind -> Cut Track
+      // Re-entering in bounds grounded: if ANY opposing skater who was genuinely ahead is now behind -> Cut Track
       // (Legal apex jumps clear oobActive in evaluateUserLandingForReview before this check fires.)
       if (!sk.wasInBounds && sk.coords.inBounds && sk.grounded && sk.oobActive) {
         let cutCount = 0;
         for (const o of oppActive) {
-          if (sk.oobAheadIds.has(o.id) && sk.unwrappedS > o.unwrappedS + 0.35) {
+          if (sk.oobAheadIds.has(o.id) && sk.unwrappedS > o.unwrappedS + 0.45) {
             cutCount++;
           }
         }
@@ -965,7 +965,7 @@ export class DerbyEngine {
         if (sk.outOfPlayTimer >= OUT_OF_PLAY_WARN_SEC) {
           sk.outOfPlayWarned = true;
         }
-        const blockedOutOfPlay = sk.hitActiveTimer > 0 && sk.outOfPlayTimer > 0.2;
+        const blockedOutOfPlay = sk.hitActiveTimer > 0 && sk.outOfPlayTimer > 0.5;
         if (blockedOutOfPlay || sk.outOfPlayTimer >= OUT_OF_PLAY_PENALTY_SEC) {
           sk.outOfPlayTimer = 0;
           sk.outOfPlayWarned = false;
@@ -982,6 +982,9 @@ export class DerbyEngine {
       if (sk.inBox || sk.fouledOut) {
         sk.reverseTimer = 0;
         sk.reverseWarned = false;
+        continue;
+      }
+      if (sk.stumbleTimer > 0) {
         continue;
       }
       const tan = getTrackTangent(sk.coords.s);
@@ -1003,27 +1006,34 @@ export class DerbyEngine {
     }
 
     // Failure to Reform / persistent No-Pack detection
-    if (!this.packValid && this.jamClock < JAM_DURATION_SEC - 2.0) {
+    // Only evaluate when BOTH teams actually have an active in-bounds blocker on track.
+    const activeBlockers = skaters.filter(
+      (s) => !s.inBox && !s.fouledOut && s.identity.role !== 'jammer' && s.coords.inBounds,
+    );
+    const hasHomeActiveBlocker = activeBlockers.some((b) => b.team === 'home');
+    const hasAwayActiveBlocker = activeBlockers.some((b) => b.team === 'away');
+    if (
+      !this.packValid &&
+      this.jamClock < JAM_DURATION_SEC - 2.0 &&
+      hasHomeActiveBlocker &&
+      hasAwayActiveBlocker
+    ) {
       this.noPackTimer += safeDt;
       if (this.noPackTimer >= NO_PACK_PENALTY_SEC) {
-        this.noPackTimer = 0;
-        const activeBlockers = skaters.filter(
-          (s) => !s.inBox && !s.fouledOut && s.identity.role !== 'jammer' && s.coords.inBounds,
-        );
-        if (activeBlockers.length >= 2) {
-          const avgU =
-            activeBlockers.reduce((sum, b) => sum + b.unwrappedS, 0) / activeBlockers.length;
-          let culprit = activeBlockers[0];
-          let maxDist = -1;
-          for (const b of activeBlockers) {
-            const d = Math.abs(b.unwrappedS - avgU);
-            if (d > maxDist) {
-              maxDist = d;
-              culprit = b;
-            }
+        // Grace window so both teams have time to reform before another call
+        this.noPackTimer = -3.0;
+        const avgU =
+          activeBlockers.reduce((sum, b) => sum + b.unwrappedS, 0) / activeBlockers.length;
+        let culprit = activeBlockers[0];
+        let maxDist = -1;
+        for (const b of activeBlockers) {
+          const d = Math.abs(b.unwrappedS - avgU);
+          if (d > maxDist) {
+            maxDist = d;
+            culprit = b;
           }
-          events.push(this.issuePenalty(culprit, skaters, 'failure_to_reform'));
         }
+        events.push(this.issuePenalty(culprit, skaters, 'failure_to_reform'));
       }
     } else {
       this.noPackTimer = 0;
@@ -1418,18 +1428,18 @@ export class DerbyEngine {
         skater.boxSeatIndex = 2;
         skater.boxQueued = false;
       } else {
-        // 3rd blocker penalized while 2 teammates are seated -> queue until a chair opens
+        // WFTDA 4.4: 3rd blocker stays queued on the track until a blocker chair opens
         skater.boxSeatIndex = -1;
         skater.boxQueued = true;
       }
     }
 
-    skater.inBox = true;
+    skater.inBox = !skater.boxQueued;
     skater.boxTimer = PENALTY_BOX_SECONDS;
     skater.boxServedStart = -1; // stamped on first seated frame in step()
     this.refreshInBoxCounts(allSkaters);
 
-    const queueNote = skater.boxQueued ? ' (QUEUED)' : ` (${PENALTY_BOX_SECONDS}s)`;
+    const queueNote = skater.boxQueued ? ' (QUEUED — STAY ON TRACK)' : ` (${PENALTY_BOX_SECONDS}s)`;
     return {
       kind: 'penalty',
       team: skater.team,

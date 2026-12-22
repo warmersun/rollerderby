@@ -16,6 +16,7 @@ import {
 } from '../track/geometry';
 import type {
   CoachShoutout,
+  ControlMode,
   FormationId,
   JevAgentStatus,
   JevTelemetrySnapshot,
@@ -28,10 +29,13 @@ import type {
 import {
   queryAwayJammerJev,
   queryCoachJev,
+  queryHomeDefenseJev,
+  queryJammerJev,
   queryRefereeJev,
   type AwayJammerDecision,
   type AwayJammerJevState,
   type CoachJevState,
+  type HomeDefenseJevState,
   type RefWatchFocusOption,
   type RefereeIncidentDetails,
   type RefereeJevResult,
@@ -53,6 +57,8 @@ export interface AiHitEvent {
 export interface AiUpdateResult {
   hits: AiHitEvent[];
   awayCallOffRequested: boolean;
+  homeCallOffRequested: boolean;
+  jevHomeFormation?: FormationId;
   packCallout: string | null;
 }
 
@@ -139,6 +145,15 @@ export class SkaterAiController {
   private lastShoutText = '';
   private prevHomeIsLead = false;
 
+  // TypeSafe Jev Home Auto state (Home Defense in 'offense' mode, Home Jammer in 'defense' mode)
+  private homeAutoStatus: JevAgentStatus = createInitialStatus('Manual');
+  private homeAutoPollTimer = 0.35;
+  private homeAutoInFlight = false;
+  private homeAutoAbort: AbortController | null = null;
+  private homeJammerDecision: AwayJammerDecision | null = null;
+  private pendingHomeCallOff = false;
+  private pendingJevHomeFormation: FormationId | undefined = undefined;
+
   private disposed = false;
 
   constructor(sound: SoundSystem, particles: ParticleSystem) {
@@ -210,7 +225,21 @@ export class SkaterAiController {
       jammer: { ...this.jammerStatus },
       referee: { ...this.refereeStatus },
       coach: { ...this.coachStatus },
+      homeAuto: { ...this.homeAutoStatus },
     };
+  }
+
+  resetHomeAuto(mode: ControlMode): void {
+    this.homeAutoAbort?.abort();
+    this.homeAutoAbort = null;
+    this.homeAutoInFlight = false;
+    this.homeJammerDecision = null;
+    this.homeAutoPollTimer = 0.3;
+    this.pendingHomeCallOff = false;
+    this.pendingJevHomeFormation = undefined;
+    this.homeAutoStatus = createInitialStatus(
+      mode === 'offense' ? 'Standing by' : mode === 'defense' ? 'Standing by' : 'Manual',
+    );
   }
 
   resetJev(): void {
@@ -240,6 +269,20 @@ export class SkaterAiController {
     this.prevHomeIsLead = false;
     this.coachStatus = createInitialStatus(this.coachEnabled ? 'Ready' : 'Off');
     this.cancelCoachSpeech();
+
+    this.homeAutoAbort?.abort();
+    this.homeAutoAbort = null;
+    this.homeAutoInFlight = false;
+    this.homeJammerDecision = null;
+    this.homeAutoPollTimer = 0.3;
+    this.pendingHomeCallOff = false;
+    this.pendingJevHomeFormation = undefined;
+    this.homeAutoStatus = {
+      ...this.homeAutoStatus,
+      status: 'idle',
+      label: this.homeAutoStatus.label === 'Manual' ? 'Manual' : 'Standing by',
+      lastError: null,
+    };
   }
 
   dispose(): void {
@@ -247,6 +290,7 @@ export class SkaterAiController {
     this.jammerAbort?.abort();
     this.refAbort?.abort();
     this.coachAbort?.abort();
+    this.homeAutoAbort?.abort();
     this.cancelCoachSpeech();
   }
 
@@ -588,6 +632,7 @@ export class SkaterAiController {
     leadTeam: 'home' | 'away' | null,
     homeInitialPassDone: boolean,
     starPassReady: boolean,
+    controlMode: ControlMode,
   ): void {
     if (!this.coachEnabled || this.disposed || this.coachInFlight || user.inBox) return;
 
@@ -624,6 +669,8 @@ export class SkaterAiController {
       },
       user_status: {
         role: user.identity.role,
+        user_role: user.identity.role === 'pivot' ? 'pivot' : 'jammer',
+        control_mode: controlMode,
         track_s_m: Number(user.coords.s.toFixed(2)),
         lateral_m: Number(user.coords.lateral.toFixed(2)),
         in_turn: user.coords.isTurn,
@@ -696,6 +743,225 @@ export class SkaterAiController {
       });
   }
 
+  private pollHomeDefenseJev(
+    homeFormation: FormationId,
+    awayJammer: SkaterEntity | undefined,
+    homeJammer: SkaterEntity | undefined,
+    awayBlockers: SkaterEntity[],
+    packS: number,
+    packFrontS: number,
+    jamClock: number,
+    homeJamScore: number,
+    awayJamScore: number,
+    homeScore: number,
+    awayScore: number,
+    leadTeam: 'home' | 'away' | null,
+  ): void {
+    if (this.disposed || this.homeAutoInFlight) return;
+
+    const awayDistBehind = awayJammer
+      ? signedTrackDelta(awayJammer.coords.s, packS)
+      : 16;
+    const awayLat = awayJammer
+      ? awayJammer.coords.lateral < -0.55
+        ? 'inside_apex'
+        : awayJammer.coords.lateral > 0.55
+          ? 'outside_rail'
+          : 'middle_seam'
+      : 'middle_seam';
+
+    const homeBlocked = homeJammer
+      ? awayBlockers.some((b) => {
+          const ds = signedTrackDelta(homeJammer.coords.s, b.coords.s);
+          return ds > 0.2 && ds < 2.35 && Math.abs(b.coords.lateral - homeJammer.coords.lateral) < 0.9;
+        })
+      : false;
+    const homeDistBehind = homeJammer ? signedTrackDelta(homeJammer.coords.s, packS) : 0;
+
+    const state: HomeDefenseJevState = {
+      jam_situation: {
+        jam_clock_sec: Number(jamClock.toFixed(1)),
+        home_is_lead: leadTeam === 'home',
+        away_is_lead: leadTeam === 'away',
+        score_diff_home_minus_away: homeScore + homeJamScore - (awayScore + awayJamScore),
+        home_jammer_in_box: Boolean(homeJammer?.inBox),
+        away_jammer_in_box: Boolean(awayJammer?.inBox),
+        current_home_formation: homeFormation,
+      },
+      away_jammer_threat: {
+        in_pack: Boolean(awayJammer && !awayJammer.inBox && Math.abs(awayDistBehind) < 4.5),
+        distance_behind_pack_m: Number(awayDistBehind.toFixed(2)),
+        speed_mps: awayJammer ? Number(Math.hypot(awayJammer.velocity.x, awayJammer.velocity.z).toFixed(2)) : 0,
+        lane: awayLat,
+      },
+      home_jammer_status: {
+        in_pack: Boolean(homeJammer && !homeJammer.inBox && Math.abs(homeDistBehind) < 4.5),
+        blocked_ahead: homeBlocked,
+        distance_behind_pack_m: Number(signedTrackDelta(homeJammer?.coords.s ?? packS, packFrontS).toFixed(2)),
+        stamina_pct: homeJammer ? Math.round((homeJammer.stamina / homeJammer.maxStamina) * 100) : 100,
+      },
+    };
+
+    const abort = new AbortController();
+    this.homeAutoAbort = abort;
+    this.homeAutoInFlight = true;
+    if (this.homeAutoStatus.status === 'idle') {
+      this.homeAutoStatus = { ...this.homeAutoStatus, status: 'connecting', label: 'Reading jam…' };
+    }
+
+    void queryHomeDefenseJev(state, { signal: abort.signal })
+      .then((result) => {
+        if (this.disposed || abort.signal.aborted) return;
+        this.homeAutoInFlight = false;
+        this.homeAutoAbort = null;
+        this.homeAutoStatus = {
+          status: 'live',
+          label: result.label,
+          latencyMs: result.latencyMs,
+          calls: this.homeAutoStatus.calls + 1,
+          lastError: null,
+        };
+        if (result.formation !== homeFormation) {
+          this.pendingJevHomeFormation = result.formation;
+        }
+      })
+      .catch((err: unknown) => {
+        if (this.disposed || abort.signal.aborted) return;
+        this.homeAutoInFlight = false;
+        this.homeAutoAbort = null;
+        const msg = err instanceof Error ? err.message : String(err);
+        this.homeAutoStatus = {
+          ...this.homeAutoStatus,
+          status: 'error',
+          label: 'Jev Error',
+          lastError: msg,
+        };
+      });
+  }
+
+  private pollHomeJammerJev(
+    homeJammer: SkaterEntity,
+    awayBlockers: SkaterEntity[],
+    awayJammerInBox: boolean,
+    awayFormation: FormationId,
+    packFrontS: number,
+    jamClock: number,
+    homeJamScore: number,
+    awayJamScore: number,
+    homeScore: number,
+    awayScore: number,
+    homeInitialPassDone: boolean,
+  ): void {
+    if (this.disposed || this.homeAutoInFlight || homeJammer.inBox) return;
+
+    let nearestBlocker: number | null = null;
+    for (const b of awayBlockers) {
+      const ds = signedTrackDelta(homeJammer.coords.s, b.coords.s);
+      if (ds >= -0.4 && ds <= 7.5) {
+        const d = Math.hypot(b.position.x - homeJammer.position.x, b.position.z - homeJammer.position.z);
+        if (nearestBlocker === null || d < nearestBlocker) {
+          nearestBlocker = d;
+        }
+      }
+    }
+
+    const blockedAhead = awayBlockers.some((b) => {
+      const ds = signedTrackDelta(homeJammer.coords.s, b.coords.s);
+      return ds > 0.2 && ds < 2.25 && Math.abs(b.coords.lateral - homeJammer.coords.lateral) < 0.85;
+    });
+
+    const state: AwayJammerJevState = {
+      jam_situation: {
+        jam_clock_sec: Number(jamClock.toFixed(1)),
+        away_total_score: homeScore,
+        home_total_score: awayScore,
+        away_jam_points: homeJamScore,
+        home_jam_points: awayJamScore,
+        score_diff_away_minus_home: homeScore + homeJamScore - (awayScore + awayJamScore),
+        away_is_lead: homeJammer.isLead,
+        home_jammer_in_box: awayJammerInBox,
+        initial_pass_done: homeInitialPassDone,
+      },
+      jammer_status: {
+        track_s_m: Number(homeJammer.coords.s.toFixed(2)),
+        lateral_m: Number(homeJammer.coords.lateral.toFixed(2)),
+        in_turn: homeJammer.coords.isTurn,
+        in_apex_zone: homeJammer.coords.isApexZone,
+        stamina_pct: Math.round((homeJammer.stamina / homeJammer.maxStamina) * 100),
+        speed_mps: Number(Math.hypot(homeJammer.velocity.x, homeJammer.velocity.z).toFixed(2)),
+        juke_ready: homeJammer.cooldowns.juke <= 0,
+        spin_ready: homeJammer.cooldowns.spin <= 0,
+        jump_ready: homeJammer.cooldowns.jump <= 0 && homeJammer.grounded,
+      },
+      pack_ahead: {
+        home_formation: awayFormation,
+        blocked_ahead: blockedAhead,
+        nearest_blocker_distance_m: nearestBlocker !== null ? Number(nearestBlocker.toFixed(2)) : null,
+        distance_to_pack_front_m: Number(signedTrackDelta(homeJammer.coords.s, packFrontS).toFixed(2)),
+        lane_clearances_m: this.computeLaneClearances(homeJammer, awayBlockers),
+      },
+    };
+
+    const abort = new AbortController();
+    this.homeAutoAbort = abort;
+    this.homeAutoInFlight = true;
+    if (this.homeAutoStatus.status === 'idle') {
+      this.homeAutoStatus = { ...this.homeAutoStatus, status: 'connecting', label: 'Reading wall…' };
+    }
+
+    void queryJammerJev(state, { signal: abort.signal })
+      .then((result) => {
+        if (this.disposed || abort.signal.aborted) return;
+        this.homeAutoInFlight = false;
+        this.homeAutoAbort = null;
+        this.homeJammerDecision = result;
+        this.homeAutoStatus = {
+          status: 'live',
+          label: result.label,
+          latencyMs: result.latencyMs,
+          calls: this.homeAutoStatus.calls + 1,
+          lastError: null,
+        };
+
+        if (!homeJammer.inBox && homeJammer.stumbleTimer <= 0) {
+          homeJammer.aiLateralBias = result.targetLateralM;
+          if (result.callOff && homeJammer.isLead && !awayJammerInBox) {
+            this.pendingHomeCallOff = true;
+            homeJammer.callOffTimer = 1.4;
+          } else if (result.maneuver === 'slice_juke' && homeJammer.cooldowns.juke <= 0) {
+            homeJammer.cooldowns.juke = 2.6;
+            homeJammer.evadeTimer = 0.36;
+          } else if (result.maneuver === 'mohawk_spin' && homeJammer.cooldowns.spin <= 0) {
+            homeJammer.cooldowns.spin = 3.4;
+            homeJammer.spinTimer = 0.44;
+            homeJammer.evadeTimer = 0.3;
+          } else if (
+            result.maneuver === 'apex_jump' &&
+            homeJammer.grounded &&
+            homeJammer.coords.isApexZone &&
+            homeJammer.cooldowns.jump <= 0
+          ) {
+            homeJammer.cooldowns.jump = 2.2;
+            homeJammer.grounded = false;
+            homeJammer.velocity.y = APEX_JUMP_SPEED * 0.92;
+            this.particles.emitSkateDust(homeJammer.position, homeJammer.velocity, 0.9);
+          }
+        }
+      })
+      .catch((err: unknown) => {
+        if (this.disposed || abort.signal.aborted) return;
+        this.homeAutoInFlight = false;
+        this.homeAutoAbort = null;
+        const msg = err instanceof Error ? err.message : String(err);
+        this.homeAutoStatus = {
+          ...this.homeAutoStatus,
+          status: 'error',
+          label: 'Jev Error',
+          lastError: msg,
+        };
+      });
+  }
+
   update(
     dt: number,
     skaters: SkaterEntity[],
@@ -715,11 +981,16 @@ export class SkaterAiController {
     awayInitialPassDone: boolean,
     homeInitialPassDone = false,
     starPassReady = false,
+    controlMode: ControlMode = 'both',
   ): AiUpdateResult {
     const safeDt = Math.min(Math.max(dt, 0), 0.05);
     const hits: AiHitEvent[] = [];
     let awayCallOffRequested = this.pendingAwayCallOff;
     this.pendingAwayCallOff = false;
+    let homeCallOffRequested = this.pendingHomeCallOff;
+    this.pendingHomeCallOff = false;
+    const jevHomeFormation = this.pendingJevHomeFormation;
+    this.pendingJevHomeFormation = undefined;
 
     this.packCalloutCooldown = Math.max(0, this.packCalloutCooldown - safeDt);
     const packCallout = this.pendingPackCallout;
@@ -786,6 +1057,50 @@ export class SkaterAiController {
         });
       }
 
+      // Schedule Home Auto Jev agent ('offense' -> Home Defense, 'defense' -> Home Jammer)
+      if (controlMode === 'offense') {
+        this.homeAutoPollTimer -= safeDt;
+        if (this.homeAutoPollTimer <= 0 && !this.homeAutoInFlight) {
+          this.homeAutoPollTimer = 2.0;
+          this.pollHomeDefenseJev(
+            homeFormation,
+            awayJammer,
+            homeJammer,
+            awayBlockers,
+            packS,
+            packFrontS,
+            jamClock,
+            homeJamScore,
+            awayJamScore,
+            homeScore,
+            awayScore,
+            leadTeam,
+          );
+        }
+      } else if (controlMode === 'defense' && homeJammer && !homeJammer.identity.isUser && !homeJammer.inBox) {
+        const homeBlocked = awayBlockers.some((b) => {
+          const ds = signedTrackDelta(homeJammer.coords.s, b.coords.s);
+          return ds > 0.2 && ds < 2.25 && Math.abs(b.coords.lateral - homeJammer.coords.lateral) < 0.9;
+        });
+        this.homeAutoPollTimer -= safeDt;
+        if (this.homeAutoPollTimer <= 0 && !this.homeAutoInFlight) {
+          this.homeAutoPollTimer = homeBlocked ? 0.65 : 1.3;
+          this.pollHomeJammerJev(
+            homeJammer,
+            awayBlockers,
+            Boolean(awayJammer?.inBox),
+            this.awayFormation,
+            packFrontS,
+            jamClock,
+            homeJamScore,
+            awayJamScore,
+            homeScore,
+            awayScore,
+            homeInitialPassDone,
+          );
+        }
+      }
+
       // Schedule Bench Coach Jev tactical shoutouts (persisted toggle, default OFF)
       const homeIsLead = leadTeam === 'home';
       const newlyLead = homeIsLead && !this.prevHomeIsLead;
@@ -835,6 +1150,7 @@ export class SkaterAiController {
               leadTeam,
               homeInitialPassDone,
               starPassReady,
+              controlMode,
             );
           }
         }
@@ -917,15 +1233,19 @@ export class SkaterAiController {
 
       if (sk.identity.role === 'jammer') {
         const opposingBlockers = sk.team === 'away' ? homeBlockers : awayBlockers;
-        const useJev = sk.team === 'away' && this.jammerDecision !== null;
-        this.updateJammerAi(sk, opposingBlockers, packS, safeDt, useJev ? this.jammerDecision : null);
+        const useJev =
+          sk.team === 'away'
+            ? this.jammerDecision !== null
+            : controlMode === 'defense' && this.homeJammerDecision !== null;
+        const decision = sk.team === 'away' ? this.jammerDecision : this.homeJammerDecision;
+        this.updateJammerAi(sk, opposingBlockers, packS, safeDt, useJev ? decision : null);
       } else {
         // Blocker / Pivot AI
         const isHome = sk.team === 'home';
         const squad = isHome ? homeBlockers : awayBlockers;
         const idx = squad.indexOf(sk);
         const formation = isHome ? homeFormation : this.awayFormation;
-        const oppJammer = isHome ? awayJammer : userJammer;
+        const oppJammer = isHome ? awayJammer : homeJammer;
         const allyJammer = isHome ? homeJammer : awayJammer;
 
         const slot = this.computeBlockerSlot(
@@ -1066,7 +1386,7 @@ export class SkaterAiController {
       ref.rig.updateAnimation(Math.min(7.5, refSpeed), safeDt, ref.signal);
     }
 
-    return { hits, awayCallOffRequested, packCallout };
+    return { hits, awayCallOffRequested, homeCallOffRequested, jevHomeFormation, packCallout };
   }
 
   private computeBlockerSlot(

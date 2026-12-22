@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { SkaterAiController, type RefAgent } from './ai/skaterAi';
 import { SoundSystemImpl } from './audio/sound';
-import { generateBoutRoster } from './data/derbyNames';
+import { generateBoutRoster, getSuggestedDerbyNames } from './data/derbyNames';
 import { CameraRig, type CameraPreset } from './entities/cameraRig';
 import {
   PlayerController,
@@ -25,6 +25,7 @@ import { buildArena, type ArenaHandle } from './world/arena';
 import type {
   ActionPrompt,
   BoutRoster,
+  ControlMode,
   DebugApi,
   FormationId,
   GameMode,
@@ -37,6 +38,8 @@ import type {
   SkaterIdentity,
   TeamSide,
 } from './types';
+
+const CONTROL_MODE_STORAGE_KEY = 'rollerderby_control_mode';
 
 interface SimDebugAlias {
   startJam: () => void;
@@ -51,6 +54,7 @@ interface SimDebugAlias {
   issueTestPenalty: (type?: PenaltyType) => void;
   getJevStatus: () => JevTelemetrySnapshot;
   setCoachEnabled: (enabled: boolean) => void;
+  setControlMode: (mode: ControlMode) => void;
 }
 
 declare global {
@@ -78,6 +82,7 @@ export class RollerDerbyGame {
   private refs: RefAgent[] = [];
   private userJammerName = 'Nova Blitz';
   private userJammerNumber = '42';
+  private controlMode: ControlMode = 'both';
 
   private rafId = 0;
   private lastTime = 0;
@@ -127,6 +132,17 @@ export class RollerDerbyGame {
     this.ai = new SkaterAiController(this.sound, this.particles);
     this.engine = new DerbyEngine();
 
+    // Load persisted control mode (default 'both')
+    try {
+      const savedMode = localStorage.getItem(CONTROL_MODE_STORAGE_KEY);
+      if (savedMode === 'both' || savedMode === 'offense' || savedMode === 'defense') {
+        this.controlMode = savedMode;
+      }
+    } catch {
+      this.controlMode = 'both';
+    }
+    this.ai.resetHomeAuto(this.controlMode);
+
     // Load saved bout or create fresh roster
     const saved = this.engine.loadSaved();
     if (saved) {
@@ -136,6 +152,7 @@ export class RollerDerbyGame {
     } else {
       this.roster = generateBoutRoster(this.userJammerName, this.userJammerNumber);
     }
+    this.applyControlModeToRoster(this.controlMode);
 
     this.buildSkaterRigs();
     this.buildRefRigs();
@@ -155,9 +172,11 @@ export class RollerDerbyGame {
       onJammerIdentityChange: (name, number) => this.handleJammerIdentityChange(name, number),
       onToggleMute: () => this.handleToggleMute(),
       onToggleCoach: () => this.handleToggleCoach(),
-      onSelectFormation: (formation) => this.setFormation(formation),
+      onSelectFormation: (formation) => this.handleSelectFormationFromUi(formation),
+      onSelectControlMode: (mode) => this.setControlMode(mode),
     });
     this.hud.setRoster(this.roster);
+    this.hud.setControlMode(this.controlMode);
     this.hud.setUserJammerInput(this.userJammerName, this.userJammerNumber);
     this.hud.setMuted(this.sound.isMuted());
     this.hud.setCoachEnabled(this.ai.isCoachEnabled());
@@ -423,7 +442,73 @@ export class RollerDerbyGame {
     return next;
   }
 
-  private setFormation(formation: FormationId): void {
+  private applyControlModeToRoster(mode: ControlMode): void {
+    const targetRole = mode === 'defense' ? 'pivot' : 'jammer';
+    const home = this.roster.home.skaters;
+    const usedNames = new Set(home.map((s) => s.name.toLowerCase()));
+    const usedNumbers = new Set(home.map((s) => s.number));
+    const fallbackPool = getSuggestedDerbyNames(16);
+
+    const pickDistinct = () => {
+      for (const preset of fallbackPool) {
+        if (!usedNames.has(preset.name.toLowerCase()) && !usedNumbers.has(preset.number)) {
+          usedNames.add(preset.name.toLowerCase());
+          usedNumbers.add(preset.number);
+          return preset;
+        }
+      }
+      return { name: 'Rookie Flash', number: '88' };
+    };
+
+    for (const sk of home) {
+      if (sk.isUser && sk.role !== targetRole) {
+        sk.isUser = false;
+        if (sk.name === this.userJammerName || sk.number === this.userJammerNumber) {
+          const replacement = pickDistinct();
+          sk.name = replacement.name;
+          sk.number = replacement.number;
+        }
+      } else {
+        sk.isUser = false;
+      }
+    }
+
+    const target = home.find((s) => s.role === targetRole);
+    if (target) {
+      target.isUser = true;
+      target.name = this.userJammerName;
+      target.number = this.userJammerNumber;
+    }
+  }
+
+  private setControlMode(mode: ControlMode): void {
+    this.controlMode = mode;
+    try {
+      localStorage.setItem(CONTROL_MODE_STORAGE_KEY, mode);
+    } catch {
+      // ignore restricted storage
+    }
+
+    this.applyControlModeToRoster(mode);
+    this.ai.resetHomeAuto(mode);
+    this.buildSkaterRigs();
+    this.engine.lineupSkaters(this.skaters);
+    this.hud.setRoster(this.roster);
+    this.hud.setControlMode(mode);
+
+    const user = this.getUserSkater();
+    this.cameraRig.reset(user.position, user.yaw);
+    this.pushHudSnapshot();
+  }
+
+  private handleSelectFormationFromUi(formation: FormationId): void {
+    if (this.engine.mode === 'playing' && this.controlMode === 'offense') {
+      return;
+    }
+    this.setFormation(formation);
+  }
+
+  private setFormation(formation: FormationId, fromJev = false): void {
     this.engine.homeFormation = formation;
     this.hud.setFormation(formation);
 
@@ -441,8 +526,17 @@ export class RollerDerbyGame {
     }
 
     this.sound.play('formation', 0.85);
-    const label =
+    const shortName =
       formation === 'wall'
+        ? 'WALL'
+        : formation === 'tripod'
+          ? 'TRIPOD'
+          : formation === 'bridge'
+            ? 'BRIDGE'
+            : 'SWEEP';
+    const label = fromJev
+      ? `JEV DEFENSE → ${shortName}!`
+      : formation === 'wall'
         ? '1 WALL — Brace & Hold!'
         : formation === 'tripod'
           ? '2 TRIPOD — Triangle + Offense!'
@@ -516,20 +610,26 @@ export class RollerDerbyGame {
         this.cameraRig.isManualOrbitActive(),
       );
 
-      if (pRes.events.formation) {
+      if (pRes.events.formation && this.controlMode !== 'offense') {
         this.setFormation(pRes.events.formation);
       }
       if (pRes.events.recenter) {
         this.cameraRig.recenter(user.position, user.yaw);
       }
-      if (pRes.events.callOff && this.engine.leadTeam === 'home' && !user.inBox) {
+      if (
+        pRes.events.callOff &&
+        this.controlMode !== 'defense' &&
+        user.identity.role === 'jammer' &&
+        this.engine.leadTeam === 'home' &&
+        !user.inBox
+      ) {
         this.sound.play('whistle_jam_end', 1.1);
         this.triggerRefSignal('jam_end', 2.4);
         this.arena.triggerCrowdCheer(0.95);
         this.cameraRig.addShake(0.45);
         this.finishJam('calloff');
       }
-      if (pRes.events.starPass) {
+      if (pRes.events.starPass && this.controlMode !== 'defense' && user.identity.role === 'jammer') {
         const spEv = this.engine.tryStarPass(this.skaters);
         if (spEv) {
           this.sound.play('star_pass', 1.1);
@@ -675,8 +775,19 @@ export class RollerDerbyGame {
         this.engine.initialTripDone.away,
         this.engine.initialTripDone.home,
         this.engine.canStarPass(this.skaters),
+        this.controlMode,
       );
       this.engine.awayFormation = this.ai.getAwayFormation();
+
+      if (this.controlMode === 'offense' && aiRes.jevHomeFormation) {
+        this.setFormation(aiRes.jevHomeFormation, true);
+      }
+      if (aiRes.homeCallOffRequested && this.controlMode === 'defense' && this.engine.leadTeam === 'home') {
+        this.sound.play('whistle_jam_end', 1.1);
+        this.triggerRefSignal('jam_end', 2.4);
+        this.arena.triggerCrowdCheer(0.95);
+        this.finishJam('calloff');
+      }
 
       if (aiRes.packCallout) {
         this.hud.pushToast(`REF (Jev): ${aiRes.packCallout}`, 'warning');
@@ -1008,6 +1119,7 @@ export class RollerDerbyGame {
       jev: this.ai.getJevStatus(),
       coachEnabled: this.ai.isCoachEnabled(),
       coachShoutout: this.ai.getCoachShoutout(),
+      controlMode: this.controlMode,
     };
   }
 
@@ -1102,6 +1214,9 @@ export class RollerDerbyGame {
       setCoachEnabled: (enabled: boolean) => {
         this.setCoachEnabled(enabled);
       },
+      setControlMode: (mode: ControlMode) => {
+        this.setControlMode(mode);
+      },
     };
 
     window.__DERBY_DEBUG__ = debug;
@@ -1136,6 +1251,9 @@ export class RollerDerbyGame {
       getJevStatus: () => this.ai.getJevStatus(),
       setCoachEnabled: (enabled: boolean) => {
         this.setCoachEnabled(enabled);
+      },
+      setControlMode: (mode: ControlMode) => {
+        this.setControlMode(mode);
       },
     };
   }

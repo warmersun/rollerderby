@@ -2,6 +2,7 @@ import type {
   BoutRoster,
   BoutState,
   CoachShoutout,
+  ControlMode,
   FormationId,
   HudSnapshot,
   JamSummary,
@@ -20,6 +21,7 @@ export interface HudCallbacks {
   onJammerIdentityChange: (name: string, number: string) => void;
   onToggleMute: () => boolean;
   onToggleCoach: () => boolean;
+  onSelectControlMode: (mode: ControlMode) => void;
   onSelectFormation?: (formation: FormationId) => void;
 }
 
@@ -79,11 +81,17 @@ function escapeHtml(text: string): string {
     .replace(/'/g, '&#39;');
 }
 
+const CONTROL_MODES: ReadonlyArray<{ id: ControlMode; label: string; desc: string }> = [
+  { id: 'both', label: 'Play Both', desc: 'You: Jammer + 1–4 Def' },
+  { id: 'offense', label: 'Play Offense', desc: 'You: Jammer · Jev: 1–4 Def' },
+  { id: 'defense', label: 'Play Defense', desc: 'You: Pivot + 1–4 · Jev: Jammer' },
+];
+
 function renderTeamCardHtml(team: TeamRoster, isHome: boolean): string {
   const items = team.skaters
     .map((s) => {
       const userCls = s.isUser ? ' is-user' : '';
-      const roleLabel = s.isUser ? 'YOU · JAMMER' : s.role.toUpperCase();
+      const roleLabel = s.isUser ? `YOU · ${s.role.toUpperCase()}` : s.role.toUpperCase();
       return `
         <li class="roster-row${userCls}" data-skater-id="${escapeHtml(s.id)}">
           <span class="roster-icon" style="color:${s.role === 'jammer' ? '#fde047' : team.palette.primary}">${roleIcon(s.role)}</span>
@@ -142,10 +150,27 @@ function buildJamHistoryHtml(history: JamSummary[], homeShort: string, awayShort
 function buildPreJamStrategyHtml(
   currentFormation: FormationId,
   coachEnabled: boolean,
+  controlMode: ControlMode,
   context: 'title' | 'summary',
 ): string {
-  const coachLabel = coachEnabled ? '📣 Jev Coach Mode: ON' : '📣 Jev Coach Mode: OFF';
+  const coachLabel = coachEnabled ? '📣 Jev Coach: ON' : '📣 Jev Coach: OFF';
   const coachActive = coachEnabled ? ' active' : '';
+  const modeButtons = CONTROL_MODES.map(
+    (m) => `
+      <button
+        type="button"
+        class="strategy-mode-btn${m.id === controlMode ? ' active' : ''}"
+        data-strategy-mode="${m.id}"
+      >
+        <span class="strategy-mode-name">${escapeHtml(m.label)}</span>
+        <span class="strategy-mode-desc">${escapeHtml(m.desc)}</span>
+      </button>
+    `,
+  ).join('');
+  const jevAutoBadge =
+    controlMode === 'offense'
+      ? '<span class="jev-auto-badge" data-strategy-auto>JEV AUTO</span>'
+      : '<span class="jev-auto-badge hidden" data-strategy-auto>JEV AUTO</span>';
   const buttons = FORMATIONS.map(
     (f) => `
       <button
@@ -160,8 +185,12 @@ function buildPreJamStrategyHtml(
   ).join('');
   return `
     <div class="strategy-panel" data-strategy="${context}">
+      <div class="strategy-mode-grid">${modeButtons}</div>
       <div class="strategy-header">
-        <span class="strategy-title">Pre-Jam Strategy · Starting Pack Formation</span>
+        <span class="strategy-title-wrap">
+          <span class="strategy-title">Starting Pack Formation</span>
+          ${jevAutoBadge}
+        </span>
         <button
           type="button"
           class="secondary-btn coach-toggle-btn strategy-coach-btn${coachActive}"
@@ -182,6 +211,7 @@ export class HudController {
   private muted = false;
   private coachEnabled = false;
   private currentFormation: FormationId = 'wall';
+  private currentControlMode: ControlMode = 'both';
   private lastCoachSeq = -1;
   private userFouls = 0;
   private wasInBox = false;
@@ -230,6 +260,7 @@ export class HudController {
   private readonly telTripEl: HTMLSpanElement;
   private readonly telFoulsEl: HTMLSpanElement;
   private readonly trickChips: Record<string, { el: HTMLDivElement; cd: HTMLDivElement }>;
+  private readonly formationHintEl: HTMLSpanElement;
   private readonly formationBtns: Map<FormationId, HTMLButtonElement>;
 
   // Right column & Radar
@@ -254,6 +285,11 @@ export class HudController {
   private readonly jevCoachDotEl: HTMLSpanElement;
   private readonly jevCoachLabelEl: HTMLSpanElement;
   private readonly jevCoachLatencyEl: HTMLSpanElement;
+  private readonly jevHomeAutoRowEl: HTMLDivElement;
+  private readonly jevHomeAutoRoleEl: HTMLSpanElement;
+  private readonly jevHomeAutoDotEl: HTMLSpanElement;
+  private readonly jevHomeAutoLabelEl: HTMLSpanElement;
+  private readonly jevHomeAutoLatencyEl: HTMLSpanElement;
 
   // Coach Shoutout Banner
   private readonly coachCalloutEl: HTMLDivElement;
@@ -275,6 +311,7 @@ export class HudController {
   private readonly preJamSubEl: HTMLDivElement;
 
   // Title refs
+  private readonly identityPromptLabelEl: HTMLSpanElement;
   private readonly jammerNameInput: HTMLInputElement;
   private readonly jammerNumInput: HTMLInputElement;
   private readonly shuffleRosterBtn: HTMLButtonElement;
@@ -422,7 +459,7 @@ export class HudController {
         <div class="formation-section">
           <div class="formation-header">
             <span>Pack Formation</span>
-            <span>Keys 1–4</span>
+            <span data-tel="form-hint">Keys 1–4</span>
           </div>
           <div class="formation-bar">${formationHtml}</div>
         </div>
@@ -446,11 +483,13 @@ export class HudController {
       this.trickChips[key] = { el, cd };
     }
 
+    this.formationHintEl = leftCol.querySelector('[data-tel="form-hint"]') as HTMLSpanElement;
     this.formationBtns = new Map();
     leftCol.querySelectorAll<HTMLButtonElement>('[data-formation]').forEach((btn) => {
       const id = btn.dataset.formation as FormationId;
       this.formationBtns.set(id, btn);
       const handler = () => {
+        if (this.currentControlMode === 'offense') return;
         this.callbacks.onSelectFormation?.(id);
       };
       btn.addEventListener('click', handler);
@@ -495,6 +534,12 @@ export class HudController {
           <span class="jev-label" data-jev-label="coach">Off</span>
           <span class="jev-latency" data-jev-lat="coach"></span>
         </div>
+        <div class="jev-row hidden" data-jev-row="homeAuto">
+          <span class="jev-dot idle" data-jev-dot="homeAuto"></span>
+          <span class="jev-role" data-jev-role="homeAuto">Home Defense</span>
+          <span class="jev-label" data-jev-label="homeAuto">Standby</span>
+          <span class="jev-latency" data-jev-lat="homeAuto"></span>
+        </div>
       </div>
     `;
     this.hudLayerEl.appendChild(rightCol);
@@ -518,6 +563,11 @@ export class HudController {
     this.jevCoachDotEl = rightCol.querySelector('[data-jev-dot="coach"]') as HTMLSpanElement;
     this.jevCoachLabelEl = rightCol.querySelector('[data-jev-label="coach"]') as HTMLSpanElement;
     this.jevCoachLatencyEl = rightCol.querySelector('[data-jev-lat="coach"]') as HTMLSpanElement;
+    this.jevHomeAutoRowEl = rightCol.querySelector('[data-jev-row="homeAuto"]') as HTMLDivElement;
+    this.jevHomeAutoRoleEl = rightCol.querySelector('[data-jev-role="homeAuto"]') as HTMLSpanElement;
+    this.jevHomeAutoDotEl = rightCol.querySelector('[data-jev-dot="homeAuto"]') as HTMLSpanElement;
+    this.jevHomeAutoLabelEl = rightCol.querySelector('[data-jev-label="homeAuto"]') as HTMLSpanElement;
+    this.jevHomeAutoLatencyEl = rightCol.querySelector('[data-jev-lat="homeAuto"]') as HTMLSpanElement;
 
     // Bench Coach Shoutout Banner (upper-center below scoreboard pills)
     this.coachCalloutEl = document.createElement('div');
@@ -614,7 +664,7 @@ export class HudController {
 
         <div class="jammer-input-card">
           <div class="jammer-input-label">
-            <span>★ Your Jammer Derby Name &amp; Jersey #</span>
+            <span data-input-label="identity">★ Your Jammer Derby Name &amp; Jersey #</span>
             <span style="opacity:0.75">Live updates roster &amp; jersey</span>
           </div>
           <div class="jammer-input-row">
@@ -642,7 +692,7 @@ export class HudController {
 
         <div class="roster-grid" data-title="roster-grid"></div>
         ${renderControlsGridHtml(false)}
-        ${buildPreJamStrategyHtml(this.currentFormation, this.coachEnabled, 'title')}
+        ${buildPreJamStrategyHtml(this.currentFormation, this.coachEnabled, this.currentControlMode, 'title')}
 
         <div class="overlay-actions">
           <button type="button" class="primary-btn" data-action="start">Roll Out — Jam 1!</button>
@@ -652,6 +702,7 @@ export class HudController {
     `;
     this.root.appendChild(this.titleOverlayEl);
 
+    this.identityPromptLabelEl = this.titleOverlayEl.querySelector('[data-input-label="identity"]') as HTMLSpanElement;
     this.jammerNameInput = this.titleOverlayEl.querySelector('[data-input="jammer-name"]') as HTMLInputElement;
     this.jammerNumInput = this.titleOverlayEl.querySelector('[data-input="jammer-num"]') as HTMLInputElement;
     this.shuffleRosterBtn = this.titleOverlayEl.querySelector('[data-action="shuffle"]') as HTMLButtonElement;
@@ -733,6 +784,16 @@ export class HudController {
       this.resetInternalStats();
       this.callbacks.onResetBout();
     });
+
+    this.titleOverlayEl
+      .querySelectorAll<HTMLButtonElement>('[data-strategy-mode]')
+      .forEach((btn) => {
+        const mode = btn.dataset.strategyMode as ControlMode;
+        listen(btn, 'click', () => {
+          this.setControlMode(mode);
+          this.callbacks.onSelectControlMode(mode);
+        });
+      });
 
     this.titleOverlayEl
       .querySelectorAll<HTMLButtonElement>('[data-strategy-form]')
@@ -973,12 +1034,22 @@ export class HudController {
         </div>
       </div>
       ${buildJamHistoryHtml(this.jamHistory, homeName, awayName)}
-      ${buildPreJamStrategyHtml(this.currentFormation, this.coachEnabled, 'summary')}
+      ${buildPreJamStrategyHtml(this.currentFormation, this.coachEnabled, this.currentControlMode, 'summary')}
       <div class="overlay-actions">
         <button type="button" class="primary-btn" data-action="next-jam">Next Jam →</button>
         <button type="button" class="secondary-btn btn-lg" data-action="summary-reset">Reset Bout</button>
       </div>
     `;
+
+    this.jamSummaryCardEl
+      .querySelectorAll<HTMLButtonElement>('[data-strategy-mode]')
+      .forEach((btn) => {
+        const mode = btn.dataset.strategyMode as ControlMode;
+        btn.addEventListener('click', () => {
+          this.setControlMode(mode);
+          this.callbacks.onSelectControlMode(mode);
+        });
+      });
 
     this.jamSummaryCardEl
       .querySelectorAll<HTMLButtonElement>('[data-strategy-form]')
@@ -1091,7 +1162,7 @@ export class HudController {
 
   setCoachEnabled(enabled: boolean): void {
     this.coachEnabled = enabled;
-    const label = enabled ? '📣 Jev Coach Mode: ON' : '📣 Jev Coach Mode: OFF';
+    const label = enabled ? '📣 Jev Coach: ON' : '📣 Jev Coach: OFF';
     this.root
       .querySelectorAll<HTMLButtonElement>('[data-strategy-coach]')
       .forEach((btn) => {
@@ -1101,6 +1172,39 @@ export class HudController {
     if (!enabled) {
       this.coachCalloutEl.classList.add('hidden');
       this.lastCoachSeq = -1;
+    }
+  }
+
+  setControlMode(mode: ControlMode): void {
+    this.currentControlMode = mode;
+    this.root
+      .querySelectorAll<HTMLButtonElement>('[data-strategy-mode]')
+      .forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.strategyMode === mode);
+      });
+    this.root
+      .querySelectorAll<HTMLElement>('[data-strategy-auto]')
+      .forEach((badge) => {
+        badge.classList.toggle('hidden', mode !== 'offense');
+      });
+    this.identityPromptLabelEl.textContent =
+      mode === 'defense'
+        ? '≡ Your Pivot (Defense) Derby Name & Jersey #'
+        : '★ Your Jammer Derby Name & Jersey #';
+
+    const isOffenseAuto = mode === 'offense';
+    this.formationHintEl.textContent = isOffenseAuto ? 'JEV AUTO' : 'Keys 1–4';
+    this.formationHintEl.classList.toggle('jev-auto-hint', isOffenseAuto);
+    this.formationBtns.forEach((btn) => {
+      btn.disabled = isOffenseAuto;
+      btn.classList.toggle('jev-locked', isOffenseAuto);
+    });
+
+    if (mode === 'both') {
+      this.jevHomeAutoRowEl.classList.add('hidden');
+    } else {
+      this.jevHomeAutoRowEl.classList.remove('hidden');
+      this.jevHomeAutoRoleEl.textContent = mode === 'offense' ? 'Home Defense' : 'Home Jammer';
     }
   }
 
@@ -1154,6 +1258,9 @@ export class HudController {
     }
     if (snapshot.coachEnabled !== this.coachEnabled) {
       this.setCoachEnabled(snapshot.coachEnabled);
+    }
+    if (snapshot.controlMode !== this.currentControlMode) {
+      this.setControlMode(snapshot.controlMode);
     }
 
     // Track user foul rising edge
@@ -1253,14 +1360,17 @@ export class HudController {
     this.updateCooldownChip('spin', cooldowns.spin, cooldowns.spinMax);
     this.updateCooldownChip('jump', cooldowns.jump, cooldowns.jumpMax);
 
+    const isPivot = user.role === 'pivot';
     const callOffChip = this.trickChips.calloff;
-    callOffChip.el.classList.toggle('ready', cooldowns.callOffReady);
-    callOffChip.el.classList.toggle('cooldown', !cooldowns.callOffReady);
+    callOffChip.el.classList.toggle('ready', !isPivot && cooldowns.callOffReady);
+    callOffChip.el.classList.toggle('cooldown', isPivot || !cooldowns.callOffReady);
+    callOffChip.el.classList.toggle('role-dimmed', isPivot);
     callOffChip.cd.style.transform = 'scaleX(0)';
 
     const starPassChip = this.trickChips.starpass;
-    starPassChip.el.classList.toggle('ready', cooldowns.starPassReady);
-    starPassChip.el.classList.toggle('cooldown', !cooldowns.starPassReady);
+    starPassChip.el.classList.toggle('ready', !isPivot && cooldowns.starPassReady);
+    starPassChip.el.classList.toggle('cooldown', isPivot || !cooldowns.starPassReady);
+    starPassChip.el.classList.toggle('role-dimmed', isPivot);
     starPassChip.cd.style.transform = 'scaleX(0)';
 
     // Active formation segmented indicator (sync all selectors)
@@ -1326,6 +1436,20 @@ export class HudController {
           this.jevCoachLatencyEl,
           snapshot.jev.coach,
         );
+      }
+      if (snapshot.controlMode !== 'both' && snapshot.jev.homeAuto) {
+        this.jevHomeAutoRowEl.classList.remove('hidden');
+        this.jevHomeAutoRoleEl.textContent =
+          snapshot.controlMode === 'offense' ? 'Home Defense' : 'Home Jammer';
+        this.updateJevRow(
+          this.jevHomeAutoRowEl,
+          this.jevHomeAutoDotEl,
+          this.jevHomeAutoLabelEl,
+          this.jevHomeAutoLatencyEl,
+          snapshot.jev.homeAuto,
+        );
+      } else {
+        this.jevHomeAutoRowEl.classList.add('hidden');
       }
     }
 

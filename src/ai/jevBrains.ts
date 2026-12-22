@@ -568,6 +568,17 @@ export async function queryAwayJammerJev(
   state: AwayJammerJevState,
   opts?: { endpoint?: string; apiKey?: string; signal?: AbortSignal },
 ): Promise<AwayJammerJevResult> {
+  return queryJammerJev(state, opts);
+}
+
+/**
+ * Generalized Jammer Jev brain used for BOTH Away Jammer and (in Play Defense mode)
+ * the Jev-controlled Home Jammer.
+ */
+export async function queryJammerJev(
+  state: AwayJammerJevState,
+  opts?: { endpoint?: string; apiKey?: string; signal?: AbortSignal },
+): Promise<AwayJammerJevResult> {
   const raw = await postSystemOne(
     { model: JEV_MODEL, state, questions: AWAY_JAMMER_QUESTIONS },
     opts,
@@ -578,7 +589,7 @@ export async function queryAwayJammerJev(
     evasion_maneuver: assertValidChoice(raw.answers.evasion_maneuver, 'evasion_maneuver', AWAY_MANEUVER_KEYS),
     should_call_off: assertValidNoul(raw.answers.should_call_off, 'should_call_off'),
   };
-  const decision = decideAwayJammerFromJev(state, answers);
+  const decision = decideJammerFromJev(state, answers);
   return {
     ...decision,
     answers,
@@ -586,6 +597,13 @@ export async function queryAwayJammerJev(
     inputTokens: raw.inputTokens,
     model: raw.model,
   };
+}
+
+export function decideJammerFromJev(
+  state: AwayJammerJevState,
+  answers: AwayJammerJevAnswers,
+): AwayJammerDecision {
+  return decideAwayJammerFromJev(state, answers);
 }
 
 
@@ -649,6 +667,8 @@ export interface CoachJevState {
   };
   user_status: {
     role: 'jammer' | 'pivot' | 'blocker';
+    user_role?: 'jammer' | 'pivot';
+    control_mode?: 'both' | 'offense' | 'defense';
     track_s_m: number;
     lateral_m: number;
     in_turn: boolean;
@@ -798,6 +818,73 @@ export function decideCoachFromJev(
   const lane = answers.recommended_lane.choice;
   const laneWord = COACH_LANE_PHRASES[lane];
   const laneTip = COACH_LANE_TIPS[lane];
+  const controlMode = state.user_status.control_mode ?? 'both';
+  const isDefenseUser = controlMode === 'defense' || state.user_status.role === 'pivot';
+  const allowFormationCalls = controlMode !== 'offense';
+
+  // Defense-mode Pivot coaching: focus on walls, hip checks, and offensive sweeps for the Jev Home Jammer!
+  if (isDefenseUser) {
+    const fChoice = answers.call_formation_change.choice;
+    const current = state.jam_situation.home_formation;
+    if (fChoice === 'offense_sweep' && current !== 'sweep') {
+      return {
+        keyHint: '4',
+        shout: 'CALL SWEEP!',
+        detail: 'Open a seam for your Home Jammer!',
+        speech: 'Call sweep! Press 4!',
+        urgency: 'high',
+        label: '4 · Sweep',
+      };
+    }
+    if (answers.best_trick.choice === 'hip_check' && state.user_status.hit_ready) {
+      return {
+        keyHint: 'E',
+        shout: 'HIP CHECK AWAY JAMMER!',
+        detail: 'Hit legal side/hip zone — hold the pack!',
+        speech: 'Hip check the away jammer!',
+        urgency: 'high',
+        label: 'E · Check Away!',
+      };
+    }
+    if (fChoice === 'defensive_wall' && current !== 'wall') {
+      return {
+        keyHint: '1',
+        shout: 'WALL UP!',
+        detail: 'Tight 4-blocker brace — shut down the lane!',
+        speech: 'Wall up! Press 1!',
+        urgency: 'high',
+        label: '1 · Wall Up!',
+      };
+    }
+    if (fChoice === 'tripod_brace' && current !== 'tripod') {
+      return {
+        keyHint: '2',
+        shout: 'SET TRIPOD!',
+        detail: 'Triangle brace + floating offense!',
+        speech: 'Set tripod! Press 2!',
+        urgency: 'normal',
+        label: '2 · Tripod',
+      };
+    }
+    if (fChoice === 'bridge_stretch' && current !== 'bridge') {
+      return {
+        keyHint: '3',
+        shout: 'BRIDGE THE PACK!',
+        detail: 'Stretch engagement zone behind Away!',
+        speech: 'Bridge the pack! Press 3!',
+        urgency: 'normal',
+        label: '3 · Bridge',
+      };
+    }
+    return {
+      keyHint: '1',
+      shout: 'WALL UP — HOLD LINE!',
+      detail: `Track Away Jammer · seal ${laneWord}!`,
+      speech: 'Hold the line!',
+      urgency: 'normal',
+      label: '1 · Hold Line',
+    };
+  }
 
   // 1. Highest priority: Lead Jammer call-off!
   const canCallOff =
@@ -841,10 +928,15 @@ export function decideCoachFromJev(
     };
   }
 
-  // 4. Formation switch when stuck / strategic change clearly beats current
+  // 4. Formation switch when stuck (skip in Offense mode where Jev drives Defense!)
   const fChoice = answers.call_formation_change.choice;
   const current = state.jam_situation.home_formation;
-  if (fChoice === 'offense_sweep' && current !== 'sweep' && state.pack_ahead.blocked_ahead) {
+  if (
+    allowFormationCalls &&
+    fChoice === 'offense_sweep' &&
+    current !== 'sweep' &&
+    state.pack_ahead.blocked_ahead
+  ) {
     return {
       keyHint: '4',
       shout: 'CALL FOR OFFENSE!',
@@ -896,7 +988,7 @@ export function decideCoachFromJev(
         label: 'E · Hip Check',
       };
     default: {
-      if (fChoice === 'defensive_wall' && current !== 'wall') {
+      if (allowFormationCalls && fChoice === 'defensive_wall' && current !== 'wall') {
         return {
           keyHint: '1',
           shout: 'HOLD THE WALL!',
@@ -906,7 +998,7 @@ export function decideCoachFromJev(
           label: '1 · Wall',
         };
       }
-      if (fChoice === 'tripod_brace' && current !== 'tripod') {
+      if (allowFormationCalls && fChoice === 'tripod_brace' && current !== 'tripod') {
         return {
           keyHint: '2',
           shout: 'SET TRIPOD!',
@@ -916,7 +1008,7 @@ export function decideCoachFromJev(
           label: '2 · Tripod',
         };
       }
-      if (fChoice === 'bridge_stretch' && current !== 'bridge') {
+      if (allowFormationCalls && fChoice === 'bridge_stretch' && current !== 'bridge') {
         return {
           keyHint: '3',
           shout: 'BRIDGE THE PACK!',
@@ -957,6 +1049,160 @@ export async function queryCoachJev(
     ),
   };
   const decision = decideCoachFromJev(state, answers);
+  return {
+    ...decision,
+    answers,
+    latencyMs: raw.latencyMs,
+    inputTokens: raw.inputTokens,
+    model: raw.model,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 5. HOME DEFENSE BRAIN (drives Home blockers in Play Offense mode!)
+// ---------------------------------------------------------------------------
+
+export type HomeDefenseFormationOption = 'wall' | 'tripod' | 'bridge' | 'sweep';
+
+export interface HomeDefenseJevState {
+  jam_situation: {
+    jam_clock_sec: number;
+    home_is_lead: boolean;
+    away_is_lead: boolean;
+    score_diff_home_minus_away: number;
+    home_jammer_in_box: boolean;
+    away_jammer_in_box: boolean;
+    current_home_formation: HomeDefenseFormationOption;
+  };
+  away_jammer_threat: {
+    in_pack: boolean;
+    distance_behind_pack_m: number;
+    speed_mps: number;
+    lane: 'inside_apex' | 'middle_seam' | 'outside_rail';
+  };
+  home_jammer_status: {
+    in_pack: boolean;
+    blocked_ahead: boolean;
+    distance_behind_pack_m: number;
+    stamina_pct: number;
+  };
+}
+
+export const HOME_DEFENSE_QUESTIONS = {
+  away_jammer_threat_level: {
+    type: 'score',
+    instructions:
+      'How urgent is the scoring or Lead threat from the Away Jammer in `away_jammer_threat` and `jam_situation`?',
+    criteria: [
+      'Low threat: `away_jammer_in_box` is true, or the Away Jammer is far behind the pack (`distance_behind_pack_m > 8`).',
+      'Approaching: the Away Jammer is closing in (`distance_behind_pack_m` between 3 and 8 meters) at moderate speed.',
+      'Pushing into wall: the Away Jammer is right inside the pack (`in_pack` is true or `distance_behind_pack_m < 3`) actively contesting Home blockers.',
+      'Breaking free: the Away Jammer is sprinting past the pack or holds Lead (`away_is_lead` is true) threatening immediate points.',
+    ],
+  } satisfies ScoreQuestionSpec,
+
+  home_jammer_needs_sweep: {
+    type: 'noul',
+    instructions:
+      'Does the Home Jammer in `home_jammer_status` need her teammate blockers to switch to offensive Sweep right now to open seams?',
+    criteria: {
+      true: 'The Home Jammer is NOT in the penalty box (`home_jammer_in_box` is false) and is actively blocked or stuck inside the pack (`blocked_ahead` is true or `in_pack` is true), especially during a Power Jam (`away_jammer_in_box` is true) or while trailing.',
+      false: 'The Home Jammer is clear of the pack, in the penalty box, or the Away Jammer poses an immediate threat that demands defensive containment instead of offense.',
+    },
+  } satisfies NoulQuestionSpec,
+
+  best_home_formation: {
+    type: 'choice',
+    instructions:
+      'Which WFTDA blocker formation should the Home Defense use right now based on `jam_situation`, `away_jammer_threat`, and `home_jammer_status`?',
+    criteria: {
+      wall:
+        'A tight 4-blocker horizontal brace to absorb heavy Away Jammer pressure when `away_jammer_threat` is close or pushing hard.',
+      tripod:
+        'A balanced 3-blocker triangle plus 1 floating offense blocker when both jammers are contesting the pack.',
+      bridge:
+        'Split front/rear bridge to stretch the engagement zone and slow an approaching Away Jammer without losing pack legality.',
+      sweep:
+        'Active offensive blockers pushing ahead to open seams for the Home Jammer (best when `away_jammer_in_box` is true or Home Jammer is stuck and Away is far away).',
+    },
+  } satisfies ChoiceQuestionSpec<HomeDefenseFormationOption>,
+} as const;
+
+export interface HomeDefenseJevAnswers {
+  away_jammer_threat_level: ScoreAnswer;
+  home_jammer_needs_sweep: NoulAnswer;
+  best_home_formation: ChoiceAnswer<HomeDefenseFormationOption>;
+}
+
+export interface HomeDefenseDecision {
+  formation: HomeDefenseFormationOption;
+  label: string;
+}
+
+export interface HomeDefenseJevResult extends HomeDefenseDecision {
+  answers: HomeDefenseJevAnswers;
+  latencyMs: number;
+  inputTokens: number;
+  model: string;
+}
+
+const HOME_DEFENSE_FORM_KEYS = new Set<HomeDefenseFormationOption>([
+  'wall',
+  'tripod',
+  'bridge',
+  'sweep',
+]);
+
+const HOME_DEFENSE_LABELS: Record<HomeDefenseFormationOption, string> = {
+  wall: 'Wall Brace',
+  tripod: 'Tripod + Off',
+  bridge: 'Bridge Stretch',
+  sweep: 'Offense Sweep',
+};
+
+/** Auditable deterministic policy converting Home Defense Jev judgments into a formation. */
+export function decideHomeDefenseFromJev(
+  state: HomeDefenseJevState,
+  answers: HomeDefenseJevAnswers,
+): HomeDefenseDecision {
+  const threat = answers.away_jammer_threat_level.score;
+  const needSweep = answers.home_jammer_needs_sweep.noul;
+
+  let formation: HomeDefenseFormationOption;
+  if (state.jam_situation.away_jammer_in_box && !state.jam_situation.home_jammer_in_box && needSweep >= 0.6) {
+    formation = 'sweep';
+  } else if (threat >= 2.15) {
+    formation = 'wall';
+  } else if (needSweep >= 0.72 && threat < 1.8 && !state.jam_situation.home_jammer_in_box) {
+    formation = 'sweep';
+  } else {
+    formation = answers.best_home_formation.choice;
+  }
+
+  return {
+    formation,
+    label: HOME_DEFENSE_LABELS[formation],
+  };
+}
+
+export async function queryHomeDefenseJev(
+  state: HomeDefenseJevState,
+  opts?: { endpoint?: string; apiKey?: string; signal?: AbortSignal },
+): Promise<HomeDefenseJevResult> {
+  const raw = await postSystemOne(
+    { model: JEV_MODEL, state, questions: HOME_DEFENSE_QUESTIONS },
+    opts,
+  );
+  const answers: HomeDefenseJevAnswers = {
+    away_jammer_threat_level: assertValidScore(raw.answers.away_jammer_threat_level, 'away_jammer_threat_level'),
+    home_jammer_needs_sweep: assertValidNoul(raw.answers.home_jammer_needs_sweep, 'home_jammer_needs_sweep'),
+    best_home_formation: assertValidChoice(
+      raw.answers.best_home_formation,
+      'best_home_formation',
+      HOME_DEFENSE_FORM_KEYS,
+    ),
+  };
+  const decision = decideHomeDefenseFromJev(state, answers);
   return {
     ...decision,
     answers,

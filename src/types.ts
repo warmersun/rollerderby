@@ -4,6 +4,8 @@ export type TeamSide = 'home' | 'away';
 
 export type SkaterRole = 'jammer' | 'pivot' | 'blocker';
 
+export type ControlMode = 'both' | 'offense' | 'defense';
+
 export type FormationId = 'wall' | 'tripod' | 'bridge' | 'sweep';
 
 export type SkaterPose =
@@ -288,6 +290,7 @@ export interface JevTelemetrySnapshot {
   jammer: JevAgentStatus;
   referee: JevAgentStatus;
   coach: JevAgentStatus;
+  homeAuto: JevAgentStatus;
 }
 
 export interface HudSnapshot {
@@ -303,6 +306,7 @@ export interface HudSnapshot {
   jamSummary: JamSummary | null;
   muted: boolean;
   roleChoice: SkaterRole;
+  controlMode: ControlMode;
   controlsHintVisible: boolean;
   paused: boolean;
   cameraLabel: string;
@@ -361,6 +365,7 @@ export interface DebugApi {
   getTrackInfo: () => { length: number; pivotS: number; jammerS: number };
   getJevStatus: () => JevTelemetrySnapshot;
   setCoachEnabled?: (enabled: boolean) => void;
+  setControlMode?: (mode: ControlMode) => void;
 }
 
 declare global {

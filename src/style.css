@@ -636,6 +636,11 @@ body {
   box-shadow: 0 0 12px rgba(34, 211, 238, 0.28);
 }
 
+.trick-chip.role-dimmed {
+  opacity: 0.34;
+  filter: grayscale(0.5);
+}
+
 /* Formation segmented bar */
 .formation-section {
   display: flex;
@@ -650,7 +655,29 @@ body {
   text-transform: uppercase;
   color: var(--text-dim);
   display: flex;
+  align-items: center;
   justify-content: space-between;
+}
+
+.jev-auto-hint {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 8.5px;
+  font-weight: 900;
+  letter-spacing: 0.09em;
+  color: #a5f3fc;
+  background: rgba(14, 116, 144, 0.42);
+  border: 1px solid rgba(103, 232, 249, 0.65);
+}
+
+.form-btn.jev-locked {
+  cursor: default;
+  pointer-events: none;
+  opacity: 0.68;
+}
+
+.form-btn.jev-locked.active {
+  opacity: 1;
 }
 
 .formation-bar {
@@ -1584,15 +1611,78 @@ body {
 
 /* Pre-Jam Strategy block (shared by Title & Jam Summary) */
 .strategy-panel {
-  margin: 0 0 11px;
-  padding: 8px 11px;
+  margin: 0 0 9px;
+  padding: 7px 10px;
   border-radius: 12px;
   background: rgba(14, 26, 44, 0.58);
   border: 1px solid rgba(103, 232, 249, 0.24);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
   text-align: left;
+}
+
+.strategy-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.strategy-mode-btn {
+  pointer-events: auto;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  padding: 5px 6px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.045);
+  color: var(--text-muted);
+  font-family: inherit;
+  text-align: center;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.1s ease;
+}
+
+.strategy-mode-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+  transform: translateY(-1px);
+}
+
+.strategy-mode-btn.active {
+  background: linear-gradient(135deg, rgba(202, 138, 4, 0.34), rgba(14, 116, 144, 0.34));
+  border-color: rgba(250, 204, 21, 0.88);
+  color: #fef9c3;
+  box-shadow: 0 0 12px rgba(250, 204, 21, 0.24);
+}
+
+.strategy-mode-name {
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.03em;
+  color: #f8fafc;
+}
+
+.strategy-mode-btn.active .strategy-mode-name {
+  color: #fef08a;
+}
+
+.strategy-mode-desc {
+  font-size: 8.5px;
+  font-weight: 600;
+  line-height: 1.15;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.strategy-mode-btn.active .strategy-mode-desc {
+  color: #e0f2fe;
 }
 
 .strategy-header {
@@ -1603,18 +1693,35 @@ body {
   flex-wrap: wrap;
 }
 
+.strategy-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .strategy-title {
-  font-size: 9.5px;
+  font-size: 9px;
   font-weight: 800;
   letter-spacing: 0.1em;
   text-transform: uppercase;
   color: #bae6fd;
 }
 
+.jev-auto-badge {
+  padding: 1.5px 6px;
+  border-radius: 999px;
+  font-size: 8.5px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  color: #a5f3fc;
+  background: rgba(14, 116, 144, 0.45);
+  border: 1px solid rgba(103, 232, 249, 0.72);
+}
+
 .strategy-coach-btn {
-  height: 26px;
-  padding: 0 11px;
-  font-size: 10.5px;
+  height: 24px;
+  padding: 0 10px;
+  font-size: 10px;
 }
 
 .strategy-form-grid {
@@ -1946,25 +2053,56 @@ body {
 
 @media (max-height: 760px) {
   .overlay-card {
-    padding: 13px 20px 15px;
+    padding: 10px 18px 12px;
   }
   .title-crest svg {
-    width: 44px;
-    height: 36px;
+    width: 38px;
+    height: 31px;
   }
   .title-heading {
-    font-size: 26px;
+    font-size: 24px;
+    margin-bottom: 2px;
   }
   .title-subtitle {
-    margin-bottom: 8px;
+    margin-bottom: 6px;
+    font-size: 11.5px;
+  }
+  .jammer-input-card {
+    padding: 6px 10px;
+    margin-bottom: 7px;
+    gap: 4px;
+  }
+  .derby-input {
+    height: 30px;
+    font-size: 12px;
+  }
+  .roster-grid {
+    margin-bottom: 7px;
+    gap: 7px;
+  }
+  .team-card-header {
+    padding: 4px 8px;
+    font-size: 10.5px;
+  }
+  .team-roster-list {
+    padding: 3px 6px 4px;
+    gap: 1.5px;
   }
   .roster-row {
-    padding: 1.5px 5px;
-    font-size: 10.5px;
+    padding: 1px 4px;
+    font-size: 10px;
   }
   .controls-grid {
-    padding: 6px 10px;
-    margin-bottom: 9px;
-    font-size: 10.5px;
+    padding: 5px 10px;
+    margin-bottom: 7px;
+    gap: 2.5px 10px;
+    font-size: 10px;
+  }
+  .primary-btn {
+    height: 36px;
+    font-size: 12.5px;
+  }
+  .secondary-btn.btn-lg {
+    height: 36px;
   }
 }

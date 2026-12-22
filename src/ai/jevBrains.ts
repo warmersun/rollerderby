@@ -1290,7 +1290,7 @@ export function decideHomeDefenseFromJev(
   };
 }
 
-export async function queryHomeDefenseJev(
+export async function queryDefenseJev(
   state: HomeDefenseJevState,
   opts?: { endpoint?: string; apiKey?: string; signal?: AbortSignal },
 ): Promise<HomeDefenseJevResult> {
@@ -1315,4 +1315,22 @@ export async function queryHomeDefenseJev(
     inputTokens: raw.inputTokens,
     model: raw.model,
   };
+}
+
+export async function queryHomeDefenseJev(
+  state: HomeDefenseJevState,
+  opts?: { endpoint?: string; apiKey?: string; signal?: AbortSignal },
+): Promise<HomeDefenseJevResult> {
+  return queryDefenseJev(state, opts);
+}
+
+/**
+ * Defense Jev brain for Away blockers (same 3-question schema, called with state
+ * framed from Away's perspective: opposing threat = Home Jammer, own jammer = Away Jammer).
+ */
+export async function queryAwayDefenseJev(
+  state: HomeDefenseJevState,
+  opts?: { endpoint?: string; apiKey?: string; signal?: AbortSignal },
+): Promise<HomeDefenseJevResult> {
+  return queryDefenseJev(state, opts);
 }

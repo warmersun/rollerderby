@@ -286,6 +286,10 @@ export class HudController {
   private readonly jevJammerDotEl: HTMLSpanElement;
   private readonly jevJammerLabelEl: HTMLSpanElement;
   private readonly jevJammerLatencyEl: HTMLSpanElement;
+  private readonly jevAwayDefRowEl: HTMLDivElement;
+  private readonly jevAwayDefDotEl: HTMLSpanElement;
+  private readonly jevAwayDefLabelEl: HTMLSpanElement;
+  private readonly jevAwayDefLatencyEl: HTMLSpanElement;
   private readonly jevRefRowEl: HTMLDivElement;
   private readonly jevRefDotEl: HTMLSpanElement;
   private readonly jevRefLabelEl: HTMLSpanElement;
@@ -532,6 +536,12 @@ export class HudController {
           <span class="jev-label" data-jev-label="jammer">Standby</span>
           <span class="jev-latency" data-jev-lat="jammer"></span>
         </div>
+        <div class="jev-row" data-jev-row="awayDefense">
+          <span class="jev-dot idle" data-jev-dot="awayDefense"></span>
+          <span class="jev-role">Away Defense</span>
+          <span class="jev-label" data-jev-label="awayDefense">Standby</span>
+          <span class="jev-latency" data-jev-lat="awayDefense"></span>
+        </div>
         <div class="jev-row" data-jev-row="referee">
           <span class="jev-dot idle" data-jev-dot="referee"></span>
           <span class="jev-role">Referee</span>
@@ -566,6 +576,10 @@ export class HudController {
     this.jevJammerDotEl = rightCol.querySelector('[data-jev-dot="jammer"]') as HTMLSpanElement;
     this.jevJammerLabelEl = rightCol.querySelector('[data-jev-label="jammer"]') as HTMLSpanElement;
     this.jevJammerLatencyEl = rightCol.querySelector('[data-jev-lat="jammer"]') as HTMLSpanElement;
+    this.jevAwayDefRowEl = rightCol.querySelector('[data-jev-row="awayDefense"]') as HTMLDivElement;
+    this.jevAwayDefDotEl = rightCol.querySelector('[data-jev-dot="awayDefense"]') as HTMLSpanElement;
+    this.jevAwayDefLabelEl = rightCol.querySelector('[data-jev-label="awayDefense"]') as HTMLSpanElement;
+    this.jevAwayDefLatencyEl = rightCol.querySelector('[data-jev-lat="awayDefense"]') as HTMLSpanElement;
     this.jevRefRowEl = rightCol.querySelector('[data-jev-row="referee"]') as HTMLDivElement;
     this.jevRefDotEl = rightCol.querySelector('[data-jev-dot="referee"]') as HTMLSpanElement;
     this.jevRefLabelEl = rightCol.querySelector('[data-jev-label="referee"]') as HTMLSpanElement;
@@ -1456,6 +1470,15 @@ export class HudController {
         this.jevJammerLatencyEl,
         snapshot.jev.jammer,
       );
+      if (snapshot.jev.awayDefense) {
+        this.updateJevRow(
+          this.jevAwayDefRowEl,
+          this.jevAwayDefDotEl,
+          this.jevAwayDefLabelEl,
+          this.jevAwayDefLatencyEl,
+          snapshot.jev.awayDefense,
+        );
+      }
       this.updateJevRow(
         this.jevRefRowEl,
         this.jevRefDotEl,

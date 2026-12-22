@@ -32,6 +32,7 @@ import type {
 } from '../types';
 import {
   fallbackRefereeDecision,
+  queryAwayDefenseJev,
   queryAwayJammerJev,
   queryCoachJev,
   queryHomeDefenseJev,
@@ -117,7 +118,6 @@ export class SkaterAiController {
   private readonly homeSeats = getPenaltyBoxSeats('home');
   private readonly awaySeats = getPenaltyBoxSeats('away');
 
-  private awayFormationTimer = 0;
   private awayFormation: FormationId = 'wall';
   private readonly tempTarget = new THREE.Vector3();
   private readonly tempTangent = new THREE.Vector3();
@@ -131,6 +131,12 @@ export class SkaterAiController {
   private jammerInFlight = false;
   private jammerAbort: AbortController | null = null;
   private pendingAwayCallOff = false;
+
+  // TypeSafe Jev Away Defense state
+  private awayDefStatus: JevAgentStatus = createInitialStatus('Standing by');
+  private awayDefPollTimer = 0.55;
+  private awayDefInFlight = false;
+  private awayDefAbort: AbortController | null = null;
 
   // TypeSafe Jev Referee state
   private refereeStatus: JevAgentStatus = createInitialStatus('Watching line');
@@ -232,6 +238,7 @@ export class SkaterAiController {
   getJevStatus(): JevTelemetrySnapshot {
     return {
       jammer: { ...this.jammerStatus },
+      awayDefense: { ...this.awayDefStatus },
       referee: { ...this.refereeStatus },
       coach: { ...this.coachStatus },
       homeAuto: { ...this.homeAutoStatus },
@@ -259,6 +266,13 @@ export class SkaterAiController {
     this.jammerPollTimer = 0.25;
     this.pendingAwayCallOff = false;
     this.jammerStatus = createInitialStatus('Standing by');
+
+    this.awayDefAbort?.abort();
+    this.awayDefAbort = null;
+    this.awayDefInFlight = false;
+    this.awayDefPollTimer = 0.55;
+    this.awayFormation = 'wall';
+    this.awayDefStatus = createInitialStatus('Standing by');
 
     this.refFlowAbort?.abort();
     this.refFlowAbort = null;
@@ -301,6 +315,7 @@ export class SkaterAiController {
   dispose(): void {
     this.disposed = true;
     this.jammerAbort?.abort();
+    this.awayDefAbort?.abort();
     this.refFlowAbort?.abort();
     for (const ctrl of this.refIncidentAborts) {
       ctrl.abort();
@@ -821,6 +836,99 @@ export class SkaterAiController {
       });
   }
 
+  private pollAwayDefenseJev(
+    homeJammer: SkaterEntity | undefined,
+    awayJammer: SkaterEntity | undefined,
+    homeBlockers: SkaterEntity[],
+    packS: number,
+    packFrontS: number,
+    jamClock: number,
+    awayScore: number,
+    homeScore: number,
+    leadTeam: 'home' | 'away' | null,
+  ): void {
+    if (this.disposed || this.awayDefInFlight) return;
+
+    const homeDistBehind = homeJammer
+      ? signedTrackDelta(homeJammer.coords.s, packS)
+      : 16;
+    const homeLat = homeJammer
+      ? homeJammer.coords.lateral < -0.55
+        ? 'inside_apex'
+        : homeJammer.coords.lateral > 0.55
+          ? 'outside_rail'
+          : 'middle_seam'
+      : 'middle_seam';
+
+    const awayBlocked = awayJammer
+      ? homeBlockers.some((b) => {
+          const ds = signedTrackDelta(awayJammer.coords.s, b.coords.s);
+          return ds > 0.2 && ds < 2.35 && Math.abs(b.coords.lateral - awayJammer.coords.lateral) < 0.9;
+        })
+      : false;
+    const awayDistBehind = awayJammer ? signedTrackDelta(awayJammer.coords.s, packS) : 0;
+
+    // Frame the shared defense schema from Away's perspective:
+    // opposing threat = Home Jammer, own jammer = Away Jammer, diff = away - home.
+    const state: HomeDefenseJevState = {
+      jam_situation: {
+        jam_clock_sec: Number(jamClock.toFixed(1)),
+        home_is_lead: leadTeam === 'away',
+        away_is_lead: leadTeam === 'home',
+        score_diff_home_minus_away: awayScore - homeScore,
+        home_jammer_in_box: Boolean(awayJammer?.inBox),
+        away_jammer_in_box: Boolean(homeJammer?.inBox),
+        current_home_formation: this.awayFormation,
+      },
+      away_jammer_threat: {
+        in_pack: Boolean(homeJammer && !homeJammer.inBox && Math.abs(homeDistBehind) < 4.5),
+        distance_behind_pack_m: Number(homeDistBehind.toFixed(2)),
+        speed_mps: homeJammer ? Number(Math.hypot(homeJammer.velocity.x, homeJammer.velocity.z).toFixed(2)) : 0,
+        lane: homeLat,
+      },
+      home_jammer_status: {
+        in_pack: Boolean(awayJammer && !awayJammer.inBox && Math.abs(awayDistBehind) < 4.5),
+        blocked_ahead: awayBlocked,
+        distance_behind_pack_m: Number(signedTrackDelta(awayJammer?.coords.s ?? packS, packFrontS).toFixed(2)),
+        stamina_pct: awayJammer ? Math.round((awayJammer.stamina / awayJammer.maxStamina) * 100) : 100,
+      },
+    };
+
+    const abort = new AbortController();
+    this.awayDefAbort = abort;
+    this.awayDefInFlight = true;
+    if (this.awayDefStatus.status === 'idle') {
+      this.awayDefStatus = { ...this.awayDefStatus, status: 'connecting', label: 'Reading jam…' };
+    }
+
+    void queryAwayDefenseJev(state, { signal: abort.signal })
+      .then((result) => {
+        if (this.disposed || abort.signal.aborted) return;
+        this.awayDefInFlight = false;
+        this.awayDefAbort = null;
+        this.awayFormation = result.formation;
+        this.awayDefStatus = {
+          status: 'live',
+          label: result.label,
+          latencyMs: result.latencyMs,
+          calls: this.awayDefStatus.calls + 1,
+          lastError: null,
+        };
+      })
+      .catch((err: unknown) => {
+        if (this.disposed || abort.signal.aborted) return;
+        this.awayDefInFlight = false;
+        this.awayDefAbort = null;
+        const msg = err instanceof Error ? err.message : String(err);
+        this.awayDefStatus = {
+          ...this.awayDefStatus,
+          status: 'error',
+          label: 'Jev Error',
+          lastError: msg,
+        };
+      });
+  }
+
   private pollHomeDefenseJev(
     homeFormation: FormationId,
     awayJammer: SkaterEntity | undefined,
@@ -1075,12 +1183,21 @@ export class SkaterAiController {
     const homeJammer = skaters.find((s) => s.team === 'home' && s.identity.role === 'jammer' && !s.fouledOut);
 
     if (isPlaying) {
-      // Away blockers dynamically cycle formations to challenge the player
-      this.awayFormationTimer -= safeDt;
-      if (this.awayFormationTimer <= 0) {
-        this.awayFormationTimer = 5.5 + Math.random() * 3.5;
-        const choices: FormationId[] = ['wall', 'tripod', 'bridge'];
-        this.awayFormation = choices[Math.floor(Math.random() * choices.length)];
+      // Schedule Away Defense Jev decisions (replaces random formation cycling!)
+      this.awayDefPollTimer -= safeDt;
+      if (this.awayDefPollTimer <= 0 && !this.awayDefInFlight) {
+        this.awayDefPollTimer = 2.1;
+        this.pollAwayDefenseJev(
+          homeJammer,
+          awayJammer,
+          homeBlockers,
+          packS,
+          packFrontS,
+          jamClock,
+          awayScore,
+          homeScore,
+          leadTeam,
+        );
       }
 
       // Schedule Away Jammer Jev decisions (0.6s when tightly blocked, 1.2s cruising)

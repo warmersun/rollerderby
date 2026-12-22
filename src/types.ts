@@ -300,6 +300,7 @@ export interface CoachShoutout {
 
 export interface JevTelemetrySnapshot {
   jammer: JevAgentStatus;
+  awayDefense: JevAgentStatus;
   referee: JevAgentStatus;
   coach: JevAgentStatus;
   homeAuto: JevAgentStatus;

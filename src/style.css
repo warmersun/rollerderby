@@ -1034,30 +1034,30 @@ body {
 /* TypeSafe Jev AI live status panel */
 .jev-panel {
   width: 306px;
-  padding: 6px 9px;
+  padding: 5px 9px;
   display: flex;
   flex-direction: column;
-  gap: 2.5px;
+  gap: 2px;
   pointer-events: auto;
 }
 
 .jev-header {
-  font-size: 9px;
+  font-size: 8.5px;
   font-weight: 800;
   letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--text-dim);
-  line-height: 1.2;
+  line-height: 1.15;
 }
 
 .jev-row {
   display: grid;
   grid-template-columns: 8px 80px minmax(0, 1fr) auto;
   align-items: center;
-  gap: 7px;
-  min-height: 17px;
-  font-size: 11px;
-  line-height: 1.25;
+  gap: 6px;
+  min-height: 15px;
+  font-size: 10.5px;
+  line-height: 1.2;
 }
 
 .jev-dot {

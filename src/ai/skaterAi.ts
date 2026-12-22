@@ -6,6 +6,8 @@ import {
   COOLDOWN_SPIN,
   GRAVITY,
   PACK_CRUISE_SPEED,
+  WHIP_BOOST_SECONDS,
+  applyWhipBoost,
   clampToArena,
   keepOutsidePenaltyBox,
   type SkaterEntity,
@@ -20,6 +22,7 @@ import {
   wrapS,
 } from '../track/geometry';
 import type {
+  AssistId,
   CoachShoutout,
   ControlMode,
   FormationId,
@@ -171,6 +174,13 @@ export class SkaterAiController {
   private pendingHomeCallOff = false;
   private pendingJevHomeFormation: FormationId | undefined = undefined;
 
+  private activeAssist: AssistId | null = null;
+  private assistTimer = 0;
+  private assistElapsed = 0;
+  private whipHelperId: string | null = null;
+  private goatTargetId: string | null = null;
+  private readonly assistCooldown: Record<AssistId, number> = { whip: 0, clear: 0, goat: 0 };
+
   private disposed = false;
 
   constructor(sound: SoundSystem, particles: ParticleSystem) {
@@ -307,12 +317,104 @@ export class SkaterAiController {
     this.homeAutoPollTimer = 0.3;
     this.pendingHomeCallOff = false;
     this.pendingJevHomeFormation = undefined;
+    this.clearAssist();
     this.homeAutoStatus = {
       ...this.homeAutoStatus,
       status: 'idle',
       label: this.homeAutoStatus.label === 'Manual' ? 'Manual' : 'Standing by',
       lastError: null,
     };
+  }
+
+  getActiveAssist(): AssistId | null {
+    return this.assistTimer > 0 ? this.activeAssist : null;
+  }
+
+  callAssist(
+    assist: AssistId,
+    skaters: SkaterEntity[],
+  ): { ok: boolean; message: string } {
+    const jammer = skaters.find(
+      (s) => s.team === 'home' && s.identity.role === 'jammer' && !s.inBox && !s.fouledOut,
+    );
+    if (!jammer) {
+      return { ok: false, message: 'Assists need your jammer on the track.' };
+    }
+    if (this.assistCooldown[assist] > 0) {
+      return { ok: false, message: `${assist.toUpperCase()} is still resetting.` };
+    }
+
+    const helpers = skaters.filter(
+      (s) =>
+        s.team === 'home' &&
+        s.identity.role !== 'jammer' &&
+        !s.identity.isUser &&
+        !s.inBox &&
+        !s.fouledOut,
+    );
+    if (helpers.length === 0) {
+      return { ok: false, message: 'No teammates free to run that assist.' };
+    }
+
+    if (assist === 'whip') {
+      const helper = helpers
+        .slice()
+        .sort((a, b) => a.position.distanceTo(jammer.position) - b.position.distanceTo(jammer.position))[0];
+      if (!helper || helper.position.distanceTo(jammer.position) > 4.6) {
+        return { ok: false, message: 'Get a teammate close for a whip.' };
+      }
+      this.activeAssist = 'whip';
+      this.assistTimer = 1.15;
+      this.assistElapsed = 0;
+      this.whipHelperId = helper.id;
+      this.assistCooldown.whip = 4.6;
+      jammer.whipBoostTimer = WHIP_BOOST_SECONDS;
+      applyWhipBoost(jammer, 0);
+      helper.pose = 'hit';
+      helper.hitActiveTimer = 0.28;
+      return { ok: true, message: `5 WHIP — ${helper.identity.name} swings you forward!` };
+    }
+
+    if (assist === 'clear') {
+      this.activeAssist = 'clear';
+      this.assistTimer = 4.0;
+      this.assistElapsed = 0;
+      this.whipHelperId = null;
+      this.goatTargetId = null;
+      this.assistCooldown.clear = 6.5;
+      return { ok: true, message: '6 CLEAR — Offense opens a hole!' };
+    }
+
+    const goat = this.pickGoat(skaters);
+    if (!goat) {
+      return { ok: false, message: 'No opposing blocker to goat.' };
+    }
+    this.activeAssist = 'goat';
+    this.assistTimer = 5.4;
+    this.assistElapsed = 0;
+    this.whipHelperId = null;
+    this.goatTargetId = goat.id;
+    this.assistCooldown.goat = 7.2;
+    return { ok: true, message: `7 GOAT — Hold ${goat.identity.name} and weave!` };
+  }
+
+  private clearAssist(): void {
+    this.activeAssist = null;
+    this.assistTimer = 0;
+    this.assistElapsed = 0;
+    this.whipHelperId = null;
+    this.goatTargetId = null;
+    this.assistCooldown.whip = 0;
+    this.assistCooldown.clear = 0;
+    this.assistCooldown.goat = 0;
+  }
+
+  private pickGoat(skaters: SkaterEntity[]): SkaterEntity | null {
+    const away = skaters.filter(
+      (s) => s.team === 'away' && s.identity.role !== 'jammer' && !s.inBox && !s.fouledOut,
+    );
+    if (away.length === 0) return null;
+    return away.find((s) => s.identity.role === 'pivot') ?? away[0];
   }
 
   dispose(): void {
@@ -1160,6 +1262,18 @@ export class SkaterAiController {
     controlMode: ControlMode = 'both',
   ): AiUpdateResult {
     const safeDt = Math.min(Math.max(dt, 0), 0.05);
+    this.assistCooldown.whip = Math.max(0, this.assistCooldown.whip - safeDt);
+    this.assistCooldown.clear = Math.max(0, this.assistCooldown.clear - safeDt);
+    this.assistCooldown.goat = Math.max(0, this.assistCooldown.goat - safeDt);
+    if (this.assistTimer > 0) {
+      this.assistTimer = Math.max(0, this.assistTimer - safeDt);
+      this.assistElapsed += safeDt;
+      if (this.assistTimer <= 0) {
+        this.activeAssist = null;
+        this.whipHelperId = null;
+        this.goatTargetId = null;
+      }
+    }
     const hits: AiHitEvent[] = [];
     const aiLandings: SkaterEntity[] = [];
     const awayCallOffRequested = this.pendingAwayCallOff;
@@ -1445,6 +1559,7 @@ export class SkaterAiController {
           sk.team === 'away' ? awayJamScore : homeJamScore,
           sk.team === 'away' ? awayScore - homeScore : homeScore - awayScore,
         );
+        if (sk.team === 'home') applyWhipBoost(sk, safeDt);
       } else {
         // Blocker / Pivot AI
         const isHome = sk.team === 'home';
@@ -1467,7 +1582,21 @@ export class SkaterAiController {
           skaters,
         );
 
-        const maxSpd = formation === 'sweep' && isHome ? 6.6 : oppJammer ? 6.2 : 5.4;
+        let maxSpd = formation === 'sweep' && isHome ? 6.6 : oppJammer ? 6.2 : 5.4;
+        if (isHome && this.activeAssist && this.assistTimer > 0) {
+          const assistSlot = this.computeAssistSlot(
+            sk,
+            idx < 0 ? 0 : idx,
+            squad,
+            allyJammer,
+            skaters,
+          );
+          if (assistSlot) {
+            slot.s = assistSlot.s;
+            slot.lateral = assistSlot.lateral;
+            maxSpd = assistSlot.maxSpd;
+          }
+        }
         this.steerAlongTrack(sk, slot.s, slot.lateral, maxSpd, safeDt);
 
         // Attempt readable legal hip checks against the opposing jammer OR nearby opposing blockers.
@@ -1486,12 +1615,14 @@ export class SkaterAiController {
 
           // Challenge the jammer or clear a teammate's path, not every passing blocker.
           const allyGap = allyJammer && !allyJammer.inBox ? signedTrackDelta(allyJammer.coords.s, sk.coords.s) : 0;
-          const clearingLane = allyJammer && allyGap > 0 && allyGap < 3.5;
+          const clearingLane =
+            (allyJammer && allyGap > 0 && allyGap < 3.5) ||
+            (isHome && this.activeAssist === 'clear' && this.assistTimer > 0);
           for (const opp of skaters) {
             if (opp.team === sk.team || opp.inBox || opp.fouledOut) continue;
             if (!opp.coords.inBounds || opp.stumbleTimer > 0 || opp.hitRecoveryTimer > 0) continue;
             if (opp.identity.role !== 'jammer' &&
-                (!clearingLane || Math.abs(opp.coords.lateral - allyJammer.coords.lateral) > 0.9)) continue;
+                (!clearingLane || !allyJammer || Math.abs(opp.coords.lateral - allyJammer.coords.lateral) > 0.9)) continue;
             if (opp.evadeTimer > 0 || opp.spinTimer > 0 || !opp.grounded) continue;
             const dxC = opp.position.x - sk.position.x;
             const dzC = opp.position.z - sk.position.z;
@@ -1732,6 +1863,74 @@ export class SkaterAiController {
     sk.velocity.z = (landing.z - sk.position.z) / flight;
     this.particles.emitSkateDust(sk.position, sk.velocity, 1.0);
     return true;
+  }
+
+  private computeAssistSlot(
+    sk: SkaterEntity,
+    idx: number,
+    squad: SkaterEntity[],
+    allyJammer: SkaterEntity | undefined,
+    allSkaters: SkaterEntity[],
+  ): { s: number; lateral: number; maxSpd: number } | null {
+    if (!this.activeAssist || this.assistTimer <= 0) return null;
+
+    if (this.activeAssist === 'whip') {
+      if (sk.id !== this.whipHelperId || !allyJammer || allyJammer.inBox) return null;
+      return {
+        s: wrapS(allyJammer.coords.s - 0.35),
+        lateral: allyJammer.coords.lateral,
+        maxSpd: 8.4,
+      };
+    }
+
+    if (this.activeAssist === 'clear') {
+      if (!allyJammer || allyJammer.inBox) return null;
+      const threats = allSkaters
+        .filter((opp) => {
+          if (opp.team === 'home' || opp.inBox || opp.fouledOut || opp.identity.role === 'jammer') {
+            return false;
+          }
+          const ahead = signedTrackDelta(allyJammer.coords.s, opp.coords.s);
+          return ahead > -0.4 && ahead < 5.2;
+        })
+        .sort(
+          (a, b) =>
+            Math.abs(a.coords.lateral - allyJammer.coords.lateral) -
+            Math.abs(b.coords.lateral - allyJammer.coords.lateral),
+        );
+      const target = threats[idx] ?? threats[0];
+      if (!target) {
+        return {
+          s: wrapS(allyJammer.coords.s + 1.6),
+          lateral: allyJammer.coords.lateral + (idx - (squad.length - 1) * 0.5) * 0.7,
+          maxSpd: 7.4,
+        };
+      }
+      const side = idx % 2 === 0 ? -0.55 : 0.55;
+      return {
+        s: wrapS(target.coords.s + 0.15),
+        lateral: THREE.MathUtils.clamp(target.coords.lateral + side, -1.4, 1.4),
+        maxSpd: 7.6,
+      };
+    }
+
+    const goat = allSkaters.find((s) => s.id === this.goatTargetId && !s.inBox && !s.fouledOut);
+    if (!goat) return null;
+    const weave = Math.sin(this.assistElapsed * 3.4);
+    if (idx === squad.length - 1 && allyJammer && !allyJammer.inBox) {
+      return {
+        s: wrapS(allyJammer.coords.s + 0.9),
+        lateral: THREE.MathUtils.clamp(-allyJammer.coords.lateral + weave * 0.55, -1.35, 1.35),
+        maxSpd: 7.2,
+      };
+    }
+    const holdLat = idx === 0 ? 0 : idx === 1 ? -0.82 : 0.82;
+    const holdS = idx === 0 ? -0.55 : 0.12;
+    return {
+      s: wrapS(goat.coords.s + holdS),
+      lateral: THREE.MathUtils.clamp(goat.coords.lateral + holdLat, -1.4, 1.4),
+      maxSpd: 4.4,
+    };
   }
 
   private computeBlockerSlot(

@@ -1,5 +1,6 @@
 import type {
   BoutRoster,
+  AssistId,
   BoutState,
   CoachShoutout,
   ControlMode,
@@ -24,6 +25,7 @@ export interface HudCallbacks {
   onTogglePenaltyTakeover?: () => boolean;
   onSelectControlMode: (mode: ControlMode) => void;
   onSelectFormation?: (formation: FormationId) => void;
+  onSelectAssist?: (assist: AssistId) => void;
 }
 
 export interface BoutOverStats {
@@ -47,6 +49,12 @@ const FORMATIONS: ReadonlyArray<{ id: FormationId; num: string; label: string; d
   { id: 'sweep', num: '4', label: 'Sweep', desc: 'Clear jammer seams' },
 ];
 
+const ASSISTS: ReadonlyArray<{ id: AssistId; num: string; label: string; desc: string }> = [
+  { id: 'whip', num: '5', label: 'Whip', desc: 'Teammate swings jammer forward' },
+  { id: 'clear', num: '6', label: 'Clear', desc: 'Open a hole in the wall' },
+  { id: 'goat', num: '7', label: 'Goat', desc: 'Hold one blocker and weave' },
+];
+
 const CONTROLS_LIST: ReadonlyArray<{ key: string; desc: string }> = [
   { key: 'WASD', desc: 'Skate & steer' },
   { key: 'SHIFT', desc: 'Sprint (stamina)' },
@@ -55,6 +63,7 @@ const CONTROLS_LIST: ReadonlyArray<{ key: string; desc: string }> = [
   { key: 'E', desc: 'Hip / Shoulder Hit' },
   { key: 'Q', desc: 'Spin / Mohawk' },
   { key: '1–4', desc: 'Wall / Tripod / Bridge / Sweep' },
+  { key: '5–7', desc: 'Whip / Clear / Goat assists' },
   { key: 'C', desc: 'Call Off Jam (Lead)' },
   { key: 'F', desc: 'Star Pass to Pivot' },
   { key: 'B', desc: 'Play Both: take over defense in box' },
@@ -274,6 +283,7 @@ export class HudController {
   private readonly trickChips: Record<string, { el: HTMLDivElement; cd: HTMLDivElement }>;
   private readonly formationHintEl: HTMLSpanElement;
   private readonly formationBtns: Map<FormationId, HTMLButtonElement>;
+  private readonly assistBtns: Map<AssistId, HTMLButtonElement>;
 
   // Right column & Radar
   private readonly coachHudBtn: HTMLButtonElement;
@@ -443,6 +453,14 @@ export class HudController {
         </button>
       `,
     ).join('');
+    const assistHtml = ASSISTS.map(
+      (a) => `
+        <button type="button" class="form-btn assist-btn" data-assist="${a.id}" title="${a.desc}">
+          <span class="form-num">${a.num}</span>
+          <span>${a.label}</span>
+        </button>
+      `,
+    ).join('');
     leftCol.innerHTML = `
       <div class="telemetry-panel glass-panel">
         <div class="tel-identity">
@@ -492,6 +510,13 @@ export class HudController {
           </div>
           <div class="formation-bar">${formationHtml}</div>
         </div>
+        <div class="formation-section assist-section">
+          <div class="formation-header">
+            <span>Offense Assists</span>
+            <span>Keys 5–7</span>
+          </div>
+          <div class="assist-bar">${assistHtml}</div>
+        </div>
       </div>
     `;
     this.hudLayerEl.appendChild(leftCol);
@@ -519,6 +544,16 @@ export class HudController {
       this.formationBtns.set(id, btn);
       const handler = () => {
         this.callbacks.onSelectFormation?.(id);
+      };
+      btn.addEventListener('click', handler);
+      this.cleanupFns.push(() => btn.removeEventListener('click', handler));
+    });
+    this.assistBtns = new Map();
+    leftCol.querySelectorAll<HTMLButtonElement>('[data-assist]').forEach((btn) => {
+      const id = btn.dataset.assist as AssistId;
+      this.assistBtns.set(id, btn);
+      const handler = () => {
+        this.callbacks.onSelectAssist?.(id);
       };
       btn.addEventListener('click', handler);
       this.cleanupFns.push(() => btn.removeEventListener('click', handler));
@@ -1262,6 +1297,12 @@ export class HudController {
     }
   }
 
+  setAssist(assist: AssistId | null): void {
+    this.assistBtns.forEach((btn, id) => {
+      btn.classList.toggle('active', id === assist);
+    });
+  }
+
   setFormation(formation: FormationId): void {
     this.currentFormation = formation;
     this.formationBtns.forEach((btn, id) => {
@@ -1365,6 +1406,11 @@ export class HudController {
     this.defenseHandoffEl.classList.toggle('hidden', !showHandoff);
     this.jammerReturnEl.classList.toggle('hidden', !showJammerReturn);
     this.hudLayerEl.classList.toggle('formations-only', formationsOnly);
+    this.assistBtns.forEach((btn) => {
+      btn.disabled = !snapshot.assistAvailable;
+      btn.classList.toggle('jev-locked', !snapshot.assistAvailable);
+    });
+    this.setAssist(snapshot.activeAssist);
     if (snapshot.penaltyTakeoverActive) {
       const boxStatus = snapshot.boxedJammerSeated
         ? `${snapshot.boxedJammerTimeLeft.toFixed(1)}s${snapshot.boxedJammerTimeLeft <= 10 ? ' — STAND!' : ''}`

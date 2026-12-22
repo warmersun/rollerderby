@@ -28,7 +28,7 @@ function lineup() {
     rig: { group: new Group(), setHelmetCover: noop, recoil: noop, setLeadGlow: noop,
       updateAnimation: noop, setWheelSpeed: noop },
     position: new Vector3(), velocity: new Vector3(), maxStamina: 100,
-    aiCooldown: 0.5, aiLateralBias: 0, penaltiesCount: 0,
+    aiCooldown: 0.5, aiLateralBias: 0, whipBoostTimer: 0, penaltiesCount: 0,
     cooldowns: { juke: 0, spin: 0, jump: 0, block: 0 },
     initialPassedIds: new Set(), passedIdsThisPass: new Set(), oobAheadIds: new Set(),
   }));
@@ -187,4 +187,75 @@ test('a confident review still needs evidence; a real back block is penalized', 
   assert.equal(review.penaltyCall, 'back_block');
   state.incident.approach_dot_into_back = 0.1;
   assert.equal(decideRefereeFromJev(state, review.answers).penaltyCall, null);
+});
+
+function aiStep(ai, engine, skaters, dt = 1 / 40) {
+  return ai.update(
+    dt, skaters, [], engine.homeFormation, engine.packS, engine.packFrontS,
+    engine.packRearS, engine.packValid, true, engine.jamClock, engine.awayJamScore,
+    engine.homeJamScore, engine.awayScore, engine.homeScore, engine.leadTeam,
+    engine.initialTripDone.away, engine.initialTripDone.home, false, 'both',
+  );
+}
+
+test('whip needs a nearby teammate and then boosts the jammer', (t) => {
+  t.mock.method(Math, 'random', () => 0.5);
+  const { engine, skaters } = lineup();
+  const ai = new SkaterAiController(effects, effects);
+  for (const poll of ['pollAwayDefenseJev', 'pollAwayJammerJev', 'pollRefereeFlowJev', 'pollHomeJammerJev']) {
+    t.mock.method(ai, poll, noop);
+  }
+  const jammer = skaters.find((sk) => sk.team === 'home' && sk.identity.role === 'jammer');
+  const pivot = skaters.find((sk) => sk.team === 'home' && sk.identity.role === 'pivot');
+  placeSkater(jammer, 12, 0);
+  placeSkater(pivot, 30, 0);
+  engine.step(0.05, skaters);
+  assert.equal(ai.callAssist('whip', skaters).ok, false);
+
+  placeSkater(pivot, 12.4, 0.2);
+  engine.step(0.05, skaters);
+  const before = Math.hypot(jammer.velocity.x, jammer.velocity.z);
+  const result = ai.callAssist('whip', skaters);
+  assert.equal(result.ok, true);
+  assert.equal(ai.getActiveAssist(), 'whip');
+  assert.ok(jammer.whipBoostTimer > 0);
+  assert.ok(Math.hypot(jammer.velocity.x, jammer.velocity.z) > before + 4);
+  ai.dispose();
+});
+
+test('clear and goat redirect home blockers toward the called assist', (t) => {
+  t.mock.method(Math, 'random', () => 0.5);
+  const { engine, skaters } = lineup();
+  const ai = new SkaterAiController(effects, effects);
+  for (const poll of ['pollAwayDefenseJev', 'pollAwayJammerJev', 'pollRefereeFlowJev', 'pollHomeJammerJev']) {
+    t.mock.method(ai, poll, noop);
+  }
+  const jammer = skaters.find((sk) => sk.team === 'home' && sk.identity.role === 'jammer');
+  const awayPivot = skaters.find((sk) => sk.team === 'away' && sk.identity.role === 'pivot');
+  placeSkater(jammer, engine.packS - 1.2, 0.1);
+  engine.step(0.05, skaters);
+
+  assert.equal(ai.callAssist('clear', skaters).ok, true);
+  assert.equal(ai.getActiveAssist(), 'clear');
+  const homeBlockers = skaters.filter((sk) => sk.team === 'home' && sk.identity.role !== 'jammer');
+  const awayWall = skaters.filter((sk) => sk.team === 'away' && sk.identity.role !== 'jammer');
+  const nearestAway = (sk) => Math.min(...awayWall.map((opp) => sk.position.distanceTo(opp.position)));
+  const beforeClear = Math.min(...homeBlockers.map(nearestAway));
+  for (let i = 0; i < 55; i++) {
+    aiStep(ai, engine, skaters);
+    engine.step(1 / 40, skaters);
+  }
+  const afterClear = Math.min(...homeBlockers.map(nearestAway));
+  assert.ok(afterClear < beforeClear);
+
+  ai.resetJev();
+  assert.equal(ai.callAssist('goat', skaters).ok, true);
+  assert.equal(ai.getActiveAssist(), 'goat');
+  for (let i = 0; i < 80; i++) {
+    aiStep(ai, engine, skaters);
+    engine.step(1 / 40, skaters);
+  }
+  const nearestGoat = Math.min(...homeBlockers.map((sk) => sk.position.distanceTo(awayPivot.position)));
+  assert.ok(nearestGoat < 2.6);
+  ai.dispose();
 });

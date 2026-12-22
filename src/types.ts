@@ -8,6 +8,8 @@ export type ControlMode = 'both' | 'offense' | 'defense';
 
 export type FormationId = 'wall' | 'tripod' | 'bridge' | 'sweep';
 
+export type AssistId = 'whip' | 'clear' | 'goat';
+
 export type SkaterPose =
   | 'idle'
   | 'skate'
@@ -336,6 +338,8 @@ export interface HudSnapshot {
   jammerReturnNotice: boolean;
   boxedJammerTimeLeft: number;
   boxedJammerSeated: boolean;
+  activeAssist: AssistId | null;
+  assistAvailable: boolean;
 }
 
 export interface JumbotronState {
@@ -376,6 +380,7 @@ export interface DebugApi {
   startJam: () => void;
   callOffJam: () => void;
   triggerFormation: (formation: FormationId) => void;
+  triggerAssist: (assist: AssistId) => void;
   triggerStarPass: () => void;
   sendToPenaltyBox: (id: string, type?: PenaltyType) => void;
   setJamClock: (seconds: number) => void;

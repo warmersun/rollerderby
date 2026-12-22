@@ -7,6 +7,8 @@ import {
   PACK_CRUISE_SPEED,
   PlayerController,
   SPRINT_SPEED,
+  WHIP_BOOST_SECONDS,
+  applyWhipBoost,
   resolveSkaterCollisions,
   type SkaterEntity,
 } from './entities/playerController';
@@ -26,6 +28,7 @@ import { HudController, type BoutOverStats } from './ui/hud';
 import { buildArena, type ArenaHandle } from './world/arena';
 import type {
   ActionPrompt,
+  AssistId,
   BoutRoster,
   ControlMode,
   DebugApi,
@@ -52,6 +55,7 @@ interface SimDebugAlias {
   getSkaters: ReturnType<DebugApi['getSkaters']> extends infer R ? () => R : never;
   triggerAction: (action: 'jump' | 'juke' | 'spin' | 'hit' | 'calloff' | 'starpass' | 'recenter') => void;
   setFormation: (formation: FormationId) => void;
+  callAssist: (assist: AssistId) => void;
   teleportUser: (s: number, lateral?: number, y?: number) => void;
   issueTestPenalty: (type?: PenaltyType) => void;
   getJevStatus: () => JevTelemetrySnapshot;
@@ -184,6 +188,7 @@ export class RollerDerbyGame {
       onToggleCoach: () => this.handleToggleCoach(),
       onTogglePenaltyTakeover: () => this.togglePenaltyBoxDefenseTakeover(),
       onSelectFormation: (formation) => this.handleSelectFormationFromUi(formation),
+      onSelectAssist: (assist) => this.handleAssistCall(assist),
       onSelectControlMode: (mode) => this.setControlMode(mode),
     });
     this.hud.setRoster(this.roster);
@@ -317,6 +322,7 @@ export class RollerDerbyGame {
           prevYaw: Math.PI * 0.5,
           aiCooldown: 0.4 + Math.random() * 0.6,
           aiLateralBias: 0,
+          whipBoostTimer: 0,
         });
       }
     };
@@ -875,6 +881,39 @@ export class RollerDerbyGame {
     this.hud.pushToast(label, 'info');
   }
 
+  private canCallAssist(user = this.getUserSkater()): boolean {
+    if (this.engine.mode !== 'playing' || this.formationOnlyDefense(user)) return false;
+    const jammer = this.skaters.find(
+      (s) => s.team === 'home' && s.identity.role === 'jammer' && !s.fouledOut,
+    );
+    return Boolean(jammer && !jammer.inBox);
+  }
+
+  private handleAssistCall(assist: AssistId): void {
+    if (!this.canCallAssist()) {
+      this.hud.pushToast('Assists need your jammer on the track.', 'warning');
+      return;
+    }
+    const result = this.ai.callAssist(assist, this.skaters);
+    if (!result.ok) {
+      this.hud.pushToast(result.message, 'warning');
+      return;
+    }
+    if (assist === 'whip') {
+      const jammer = this.skaters.find(
+        (s) => s.team === 'home' && s.identity.role === 'jammer' && !s.inBox && !s.fouledOut,
+      );
+      if (jammer) {
+        jammer.whipBoostTimer = WHIP_BOOST_SECONDS;
+        applyWhipBoost(jammer, 0);
+        this.particles.emitBurst(jammer.position, '#facc15', 16, 4.2, 1.1, 0.12, 0.4);
+      }
+    }
+    this.sound.play('formation', 0.9);
+    this.hud.pushToast(result.message, 'trick');
+    this.hud.setAssist(assist);
+  }
+
   private loop(now: number): void {
     if (this.disposed) return;
     this.rafId = requestAnimationFrame((t) => this.loop(t));
@@ -984,6 +1023,7 @@ export class RollerDerbyGame {
       );
 
       if (pRes.events.formation) this.handleSelectFormationFromUi(pRes.events.formation);
+      if (pRes.events.assist) this.handleAssistCall(pRes.events.assist);
       if (pRes.events.recenter && !formationsOnly) {
         this.cameraRig.recenter(activeUserPre.position, activeUserPre.yaw);
       }
@@ -1485,6 +1525,8 @@ export class RollerDerbyGame {
       jammerReturnNotice: this.engine.mode === 'playing' && this.jammerReturnNoticeTimer > 0,
       boxedJammerTimeLeft,
       boxedJammerSeated,
+      activeAssist: this.ai.getActiveAssist(),
+      assistAvailable: this.canCallAssist(user),
     };
   }
 
@@ -1548,6 +1590,7 @@ export class RollerDerbyGame {
         }
       },
       triggerFormation: (f: FormationId) => this.setFormation(f),
+      triggerAssist: (assist: AssistId) => this.handleAssistCall(assist),
       triggerStarPass: () => {
         const ev = this.engine.tryStarPass(this.skaters);
         if (ev) this.handleRuleEvent(ev);
@@ -1609,6 +1652,7 @@ export class RollerDerbyGame {
         this.player.queueAction(action);
       },
       setFormation: (f) => this.setFormation(f),
+      callAssist: (assist) => this.handleAssistCall(assist),
       teleportUser,
       issueTestPenalty: (type: PenaltyType = 'back_block') => {
         const user = this.getUserSkater();

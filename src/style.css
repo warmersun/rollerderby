@@ -750,7 +750,8 @@ body {
 }
 
 /* Only formations are playable while the offensive jammer serves. */
-.formations-only .trick-chips {
+.formations-only .trick-chips,
+.formations-only .assist-section {
   display: none;
 }
 
@@ -808,6 +809,19 @@ body {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 3px;
+}
+
+.assist-bar {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 3px;
+}
+
+.assist-btn.active {
+  background: rgba(250, 204, 21, 0.22);
+  border-color: rgba(253, 224, 71, 0.9);
+  color: #fef9c3;
+  box-shadow: 0 0 10px rgba(250, 204, 21, 0.28);
 }
 
 .form-btn {

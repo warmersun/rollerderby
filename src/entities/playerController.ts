@@ -11,6 +11,7 @@ import {
   wrapS,
 } from '../track/geometry';
 import type {
+  AssistId,
   FormationId,
   ParticleSystem,
   PenaltyType,
@@ -87,10 +88,12 @@ export interface SkaterEntity {
   // AI fields
   aiCooldown: number;
   aiLateralBias: number;
+  whipBoostTimer: number;
 }
 
 export interface PlayerInputEvents {
   formation?: FormationId;
+  assist?: AssistId;
   callOff?: boolean;
   starPass?: boolean;
   recenter?: boolean;
@@ -129,6 +132,8 @@ export const COOLDOWN_JUKE = 1.35;
 export const COOLDOWN_SPIN = 1.8;
 export const COOLDOWN_JUMP = 0.55;
 export const COOLDOWN_BLOCK = 0.95;
+export const WHIP_BOOST_SECONDS = 0.9;
+export const WHIP_BOOST_SPEED = 11.6;
 
 const COYOTE_TIME = 0.12;
 const JUMP_BUFFER_TIME = 0.12;
@@ -160,6 +165,17 @@ function isEditableElement(target: EventTarget | null): boolean {
     tag === 'SELECT' ||
     target.isContentEditable
   );
+}
+
+export function applyWhipBoost(sk: SkaterEntity, dt: number): void {
+  sk.whipBoostTimer = Math.max(0, (sk.whipBoostTimer ?? 0) - dt);
+  if (sk.whipBoostTimer <= 0 || sk.stumbleTimer > 0 || sk.inBox || sk.fouledOut) return;
+  const tan = getTrackTangent(sk.coords.s);
+  const along = sk.velocity.x * tan.x + sk.velocity.z * tan.z;
+  if (along >= WHIP_BOOST_SPEED) return;
+  const add = WHIP_BOOST_SPEED - Math.max(0, along);
+  sk.velocity.x += tan.x * add;
+  sk.velocity.z += tan.z * add;
 }
 
 export function clampToArena(pos: THREE.Vector3, vel?: THREE.Vector3): void {
@@ -397,6 +413,18 @@ export class PlayerController {
           case 'Digit4':
             this.pendingEvents.formation = 'sweep';
             break;
+          case 'Digit5':
+          case 'Numpad5':
+            this.pendingEvents.assist = 'whip';
+            break;
+          case 'Digit6':
+          case 'Numpad6':
+            this.pendingEvents.assist = 'clear';
+            break;
+          case 'Digit7':
+          case 'Numpad7':
+            this.pendingEvents.assist = 'goat';
+            break;
           case 'KeyC':
             this.pendingEvents.callOff = true;
             break;
@@ -528,6 +556,7 @@ export class PlayerController {
     user.stumbleTimer = Math.max(0, user.stumbleTimer - safeDt);
     user.callOffTimer = Math.max(0, user.callOffTimer - safeDt);
     user.hitRecoveryTimer = Math.max(0, user.hitRecoveryTimer - safeDt);
+    user.whipBoostTimer = Math.max(0, (user.whipBoostTimer ?? 0) - safeDt);
     this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - safeDt);
 
     // If in Penalty Box, auto-skate briskly to assigned chair and sit facing the track
@@ -943,6 +972,10 @@ export class PlayerController {
       this.sound.play('jump');
       this.particles.emitSkateDust(user.position, user.velocity, isApexTakeoff ? 1.3 : 0.7);
       justJumped = true;
+    }
+
+    if (user.whipBoostTimer > 0) {
+      applyWhipBoost(user, 0);
     }
 
     // Integrate position

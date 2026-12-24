@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { addPlayerHead } from './playerHead';
 import type {
   RefereeRig,
   RefereeSignal,
@@ -676,6 +677,7 @@ function buildHumanFrame(opts: {
   helmetSecondary: string;
   styleIndex: number;
   isReferee?: boolean;
+  isPlayer?: boolean;
 }) {
   const disposables: Array<{ dispose: () => void }> = [];
   const track = <T extends { dispose: () => void }>(d: T): T => {
@@ -710,10 +712,7 @@ function buildHumanFrame(opts: {
   const wheelHubMat = makeMat({ color: opts.wheelHubColor, roughness: 0.3, metalness: 0.45 });
   const toeStopMat = makeMat({ color: 0x334155, roughness: 0.88, metalness: 0.0 });
   const stripeMat = makeMat({ color: opts.accentColor, roughness: 0.4, metalness: 0.12 });
-  const hairMat = makeMat({ color: opts.hairColor, roughness: 0.78, metalness: 0.05 });
-  const tieMat = makeMat({ color: opts.helmetSecondary, roughness: 0.4, metalness: 0.15 });
-  const helmetBaseMat = makeMat({ color: opts.helmetPrimary, roughness: 0.26, metalness: 0.2 });
-  const visorMat = makeMat({ color: 0x0f172a, roughness: 0.32, metalness: 0.25 });
+  const kneeMat = opts.isPlayer ? makeMat({ color: 0xf5f2ed, roughness: 0.4 }) : padShellMat;
 
   // Pelvis pivot sits at y = 0.90 m (upper thigh 0.40 + lower shin 0.31 + skate ankle cuff 0.19 = 0.90!)
   const pelvis = new THREE.Group();
@@ -755,7 +754,12 @@ function buildHumanFrame(opts: {
     kneePivot.position.set(0, -0.40, 0);
     hipPivot.add(kneePivot);
 
-    const kneePad = createKneePad(padShellMat, padFoamMat, shadowify);
+    const kneePad = createKneePad(kneeMat, padFoamMat, shadowify);
+    if (opts.isPlayer) {
+      thigh.scale.set(1.16, 1, 1.21);
+      shortsLeg.scale.set(1.19, 1.45, 1.26);
+      kneePad.scale.set(1.18, 1.12, 1.14);
+    }
     kneePivot.add(kneePad);
 
     const shin = shadowify(new THREE.Mesh(shinGeo, sockMat));
@@ -792,9 +796,20 @@ function buildHumanFrame(opts: {
 
   // Sculpted tapered jersey cylinder with `thetaStart = Math.PI * 0.5`!
   // This puts BACK (-Z) cleanly at u=0.25 and FRONT (+Z) cleanly at u=0.75, zero seam splits!
-  const torsoGeo = track(new THREE.CylinderGeometry(0.186, 0.148, 0.43, 24, 1, false, Math.PI * 0.5));
+  // The player's tank curves into the shoulders; keep the jersey UV seam at the side.
+  const torsoGeo = track(opts.isPlayer
+    ? new THREE.LatheGeometry([
+        [0.158, -0.215], [0.16, -0.155], [0.16, -0.097], [0.164, -0.04],
+        [0.177, 0.023], [0.184, 0.081], [0.182, 0.146], [0.166, 0.206], [0.104, 0.246],
+      ].map(([r, y]) => new THREE.Vector2(r, y)), 32, Math.PI * 0.5)
+    : new THREE.CylinderGeometry(0.186, 0.148, 0.43, 24, 1, false, Math.PI * 0.5));
   const torsoMesh = shadowify(new THREE.Mesh(torsoGeo, jerseyMat));
   torsoMesh.scale.set(1.06, 1.0, 0.72);
+  if (opts.isPlayer) {
+    hipMesh.scale.set(1.2, 1, 0.98);
+    belt.scale.set(1.2, 1, 0.98);
+    torsoMesh.scale.set(1.16, 1, 0.88);
+  }
   torsoMesh.position.set(0, 0.23, 0);
   torsoPivot.add(torsoMesh);
 
@@ -831,7 +846,7 @@ function buildHumanFrame(opts: {
     torsoPivot.add(shoulderPivot);
 
     // Rounded shoulder deltoid
-    const deltoid = shadowify(new THREE.Mesh(new THREE.SphereGeometry(0.056, 12, 10), shoulderCapMat));
+    const deltoid = shadowify(new THREE.Mesh(new THREE.SphereGeometry(0.056, 12, 10), opts.isPlayer ? skinMat : shoulderCapMat));
     shoulderPivot.add(deltoid);
 
     // Upper arm
@@ -840,8 +855,13 @@ function buildHumanFrame(opts: {
     shoulderPivot.add(upperArm);
 
     // Jersey sleeve trim band
-    const sleeveBand = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.046, 0.065, 10), stripeMat);
-    sleeveBand.position.set(0, -0.04, 0);
+    const sleeveBand = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.046, 0.065, 10), opts.isPlayer ? padFoamMat : stripeMat);
+    sleeveBand.position.set(0, opts.isPlayer ? -0.135 : -0.04, 0);
+    if (opts.isPlayer) {
+      shoulderPivot.position.x = side * 0.242;
+      shoulderPivot.scale.set(1.25, 1, 1.25);
+      deltoid.scale.y = 1.22;
+    }
     shoulderPivot.add(sleeveBand);
 
     // Elbow pivot
@@ -892,6 +912,19 @@ function buildHumanFrame(opts: {
   headCenter.position.set(0, 0.155, 0.012);
   headPivot.add(headCenter);
 
+  const frame = {
+    root, rigBody, pelvis, torsoPivot, headPivot, headCenter,
+    leftLeg, rightLeg, leftArm, rightArm, track, disposables, shadowify,
+  };
+  if (opts.isPlayer) {
+    addPlayerHead(headCenter, skinMat, track);
+    return frame;
+  }
+
+  const hairMat = makeMat({ color: opts.hairColor, roughness: 0.78, metalness: 0.05 });
+  const tieMat = makeMat({ color: opts.helmetSecondary, roughness: 0.4, metalness: 0.15 });
+  const helmetBaseMat = makeMat({ color: opts.helmetPrimary, roughness: 0.26, metalness: 0.2 });
+  const visorMat = makeMat({ color: 0x0f172a, roughness: 0.32, metalness: 0.25 });
   const cranium = shadowify(new THREE.Mesh(new THREE.SphereGeometry(0.108, 16, 14), skinMat));
   cranium.scale.set(0.95, 1.06, 1.0);
   headCenter.add(cranium);
@@ -967,24 +1000,12 @@ function buildHumanFrame(opts: {
     headCenter.add(strap);
   }
 
-  return {
-    root,
-    rigBody,
-    pelvis,
-    torsoPivot,
-    headPivot,
-    headCenter,
-    leftLeg,
-    rightLeg,
-    leftArm,
-    rightArm,
-    track,
-    disposables,
-    shadowify,
-  };
+  return frame;
 }
 
 export function createSkaterRig(identity: SkaterIdentity, palette: TeamPalette): SkaterRig {
+  // Capture the starting player, not the changing controller or star-pass recipient.
+  const isPlayer = identity.isUser;
   const hash = hashString(identity.id + identity.number);
   const jerseyTex = createJerseyTexture(identity, palette);
   const sockTex = createSockTexture(palette.primary, palette.secondary);
@@ -999,7 +1020,8 @@ export function createSkaterRig(identity: SkaterIdentity, palette: TeamPalette):
     wheelHubColor: new THREE.Color(palette.primary).getHex(),
     accentColor: palette.secondary,
     hairColor: identity.hairColor,
-    skinTone: identity.skinTone,
+    skinTone: isPlayer ? '#e2a477' : identity.skinTone,
+    isPlayer,
     helmetPrimary: palette.primary,
     helmetSecondary: palette.secondary,
     styleIndex: hash % 3,
@@ -1013,20 +1035,6 @@ export function createSkaterRig(identity: SkaterIdentity, palette: TeamPalette):
 
   // --- DYNAMIC SWAPPABLE HELMET COVERS (Star for Jammer, Stripe for Pivot!) ---
   const isAway = identity.team === 'away';
-  const starCoverTex = frame.track(
-    isAway
-      ? createStarCoverTexture('#f8fafc', '#0284c7', '#0f172a')
-      : createStarCoverTexture(palette.secondary, '#ffffff', '#0f172a'),
-  );
-  const starCoverMat = frame.track(
-    new THREE.MeshStandardMaterial({
-      map: starCoverTex,
-      roughness: isAway ? 0.22 : 0.32,
-      metalness: isAway ? 0.16 : 0.25,
-      emissive: new THREE.Color(isAway ? '#e0f2fe' : palette.secondary),
-      emissiveIntensity: isAway ? 0.28 : 0.14,
-    }),
-  );
   const starDecalMat = frame.track(
     new THREE.MeshStandardMaterial({
       color: isAway ? 0xfacc15 : 0xffffff,
@@ -1039,13 +1047,30 @@ export function createSkaterRig(identity: SkaterIdentity, palette: TeamPalette):
   const starGeo = frame.track(createStarDecalGeometry(0.062, 0.027, 0.01));
 
   const jammerCoverGroup = new THREE.Group();
-  const coverShell = new THREE.Mesh(
-    frame.track(new THREE.SphereGeometry(0.133, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.63)),
-    starCoverMat,
-  );
-  coverShell.scale.set(1.025, 1.045, 1.105);
-  coverShell.position.set(0, 0.018, -0.008);
-  jammerCoverGroup.add(coverShell);
+  // The player's stars attach directly to the black shell, leaving the artwork exposed.
+  if (!isPlayer) {
+    const starCoverTex = frame.track(
+      isAway
+        ? createStarCoverTexture('#f8fafc', '#0284c7', '#0f172a')
+        : createStarCoverTexture(palette.secondary, '#ffffff', '#0f172a'),
+    );
+    const starCoverMat = frame.track(
+      new THREE.MeshStandardMaterial({
+        map: starCoverTex,
+        roughness: isAway ? 0.22 : 0.32,
+        metalness: isAway ? 0.16 : 0.25,
+        emissive: new THREE.Color(isAway ? '#e0f2fe' : palette.secondary),
+        emissiveIntensity: isAway ? 0.28 : 0.14,
+      }),
+    );
+    const coverShell = new THREE.Mesh(
+      frame.track(new THREE.SphereGeometry(0.133, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.63)),
+      starCoverMat,
+    );
+    coverShell.scale.set(1.025, 1.045, 1.105);
+    coverShell.position.set(0, 0.018, -0.008);
+    jammerCoverGroup.add(coverShell);
+  }
 
   // Crisp raised 3D stars on BOTH sides and TOP of helmet so Jammer reads unmistakably from any angle!
   const leftStar = new THREE.Mesh(starGeo, starDecalMat);
@@ -1065,6 +1090,18 @@ export function createSkaterRig(identity: SkaterIdentity, palette: TeamPalette):
   backStar.position.set(0, 0.065, -0.141);
   backStar.rotation.set(0.28, Math.PI, 0);
 
+  if (isPlayer) {
+    for (const star of [leftStar, rightStar]) {
+      star.scale.setScalar(0.67);
+      const side = Math.sign(star.position.x);
+      star.position.set(side * 0.117, 0.079, -0.004);
+      star.rotation.set(-0.46, side * Math.PI * 0.5, 0, 'YXZ');
+    }
+    backStar.position.set(0, 0.032, -0.149);
+    backStar.rotation.x = 0.1;
+    topStar.position.y = 0.151;
+    topStar.scale.setScalar(0.7);
+  }
   jammerCoverGroup.add(leftStar, rightStar, topStar, backStar);
   frame.headCenter.add(jammerCoverGroup);
 
@@ -1079,6 +1116,12 @@ export function createSkaterRig(identity: SkaterIdentity, palette: TeamPalette):
   backJerseyStar.scale.setScalar(0.46);
   backJerseyStar.position.set(0, 0.388, -0.132);
   backJerseyStar.rotation.set(0.06, Math.PI, 0);
+  if (isPlayer) {
+    frontJerseyStar.position.z = 0.124;
+    backJerseyStar.position.set(0, 0.431, -0.148);
+    backJerseyStar.scale.setScalar(0.35);
+    backJerseyStar.rotation.x = 0.43;
+  }
 
   jammerJerseyStars.add(frontJerseyStar, backJerseyStar);
   frame.torsoPivot.add(jammerJerseyStars);

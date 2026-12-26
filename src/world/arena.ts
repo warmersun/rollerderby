@@ -1,4 +1,8 @@
 import * as THREE from 'three';
+import ffByWarmerSunUrl from '../assets/brand/ff-by-warmersun-banner.png';
+import ffLockupUrl from '../assets/brand/ff-lockup-horizontal-banner.png';
+import ffMarkUrl from '../assets/brand/ff-mark-footer.png';
+import ffWordmarkUrl from '../assets/brand/ff-wordmark-banner.png';
 import {
   getInnerBoundaryPoints,
   getOuterBoundaryPoints,
@@ -453,6 +457,97 @@ function createBannerTexture(
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function drawImageContain(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  x: number,
+  y: number,
+  maxW: number,
+  maxH: number,
+  align: 'left' | 'center' | 'right' = 'center',
+): { dx: number; dy: number; dw: number; dh: number } {
+  const nw = img.naturalWidth || img.width;
+  const nh = img.naturalHeight || img.height;
+  if (nw <= 0 || nh <= 0) return { dx: x, dy: y, dw: 0, dh: 0 };
+  const scale = Math.min(maxW / nw, maxH / nh);
+  const dw = nw * scale;
+  const dh = nh * scale;
+  const dx = align === 'left' ? x : align === 'right' ? x + maxW - dw : x + (maxW - dw) * 0.5;
+  const dy = y + (maxH - dh) * 0.5;
+  ctx.drawImage(img, dx, dy, dw, dh);
+  return { dx, dy, dw, dh };
+}
+
+function loadBrandImage(url: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.decoding = 'async';
+    img.onload = () => resolve(img);
+    img.onerror = (err) => reject(err);
+    img.src = url;
+  });
+}
+
+function paintGoldAdRails(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+  ctx.fillStyle = '#d4a259';
+  ctx.fillRect(0, 0, w, 7);
+  ctx.fillRect(0, h - 7, w, 7);
+  ctx.fillStyle = 'rgba(255, 244, 214, 0.25)';
+  ctx.fillRect(0, 7, w, 1.5);
+  ctx.fillRect(0, h - 8.5, w, 1.5);
+}
+
+function paintAdSheen(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+  ctx.save();
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.032)';
+  for (let x = -80; x < w + 120; x += 220) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x + 68, 0);
+    ctx.lineTo(x - 24, h);
+    ctx.lineTo(x - 92, h);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function createBrandAdTexture(
+  maxAnisotropy: number,
+  isDisposed: () => boolean,
+  imageUrls: readonly string[],
+  paint: (ctx: CanvasRenderingContext2D, w: number, h: number, imgs: HTMLImageElement[] | null) => void,
+): THREE.CanvasTexture {
+  const w = 1024;
+  const h = 200;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  // Immediate styled stadium ad so frame 0 is never blank.
+  paint(ctx, w, h, null);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(8, maxAnisotropy);
+  tex.needsUpdate = true;
+
+  if (imageUrls.length > 0 && typeof Image !== 'undefined') {
+    Promise.all(imageUrls.map(loadBrandImage))
+      .then((imgs) => {
+        if (isDisposed()) return;
+        paint(ctx, w, h, imgs);
+        tex.needsUpdate = true;
+      })
+      .catch(() => {
+        // Keep fallback stadium paint if image loading fails.
+      });
+  }
+
   return tex;
 }
 
@@ -1010,6 +1105,172 @@ export function buildArena(scene: THREE.Scene, renderer: THREE.WebGLRenderer): A
     );
   });
 
+  let disposed = false;
+  const maxAnisotropy = renderer.capabilities.getMaxAnisotropy();
+  const makeBrandMat = (tex: THREE.CanvasTexture) =>
+    trackDisposable(
+      new THREE.MeshStandardMaterial({
+        map: tex,
+        emissiveMap: tex,
+        emissive: 0xffffff,
+        emissiveIntensity: 0.22,
+        roughness: 0.38,
+        metalness: 0.06,
+      }),
+    );
+
+  // 1. Future Forge by Warmer Sun
+  const ffByWarmerSunTex = trackDisposable(
+    createBrandAdTexture(maxAnisotropy, () => disposed, [ffByWarmerSunUrl], (ctx, w, h, imgs) => {
+      ctx.fillStyle = '#172737';
+      ctx.fillRect(0, 0, w, h);
+      paintAdSheen(ctx, w, h);
+      // Subtle side speed chevrons
+      ctx.save();
+      ctx.strokeStyle = 'rgba(212, 162, 89, 0.26)';
+      ctx.lineWidth = 4;
+      for (const offset of [0, 26]) {
+        ctx.beginPath();
+        ctx.moveTo(46 + offset, 52);
+        ctx.lineTo(74 + offset, h * 0.5);
+        ctx.lineTo(46 + offset, h - 52);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(w - 46 - offset, 52);
+        ctx.lineTo(w - 74 - offset, h * 0.5);
+        ctx.lineTo(w - 46 - offset, h - 52);
+        ctx.stroke();
+      }
+      ctx.restore();
+      if (imgs && imgs[0]) {
+        drawImageContain(ctx, imgs[0], 140, 22, w - 280, h - 44, 'center');
+      } else {
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = '800 52px system-ui, -apple-system, sans-serif';
+        ctx.fillStyle = '#d4a259';
+        ctx.fillText('FUTURE FORGE', w * 0.5, h * 0.42);
+        ctx.font = '600 26px system-ui, -apple-system, sans-serif';
+        ctx.fillStyle = '#ebe4d1';
+        ctx.fillText('by Warmer Sun', w * 0.5, h * 0.7);
+      }
+      paintGoldAdRails(ctx, w, h);
+    }),
+  );
+
+  // 2. Warmer Sun
+  const warmerSunTex = trackDisposable(
+    createBrandAdTexture(maxAnisotropy, () => disposed, [ffMarkUrl], (ctx, w, h, imgs) => {
+      const bgGrad = ctx.createLinearGradient(0, 0, w, 0);
+      bgGrad.addColorStop(0, '#182838');
+      bgGrad.addColorStop(1, '#223449');
+      ctx.fillStyle = bgGrad;
+      ctx.fillRect(0, 0, w, h);
+      paintAdSheen(ctx, w, h);
+      // Warm amber radial glow behind the mark
+      const glow = ctx.createRadialGradient(210, h * 0.5, 12, 210, h * 0.5, 185);
+      glow.addColorStop(0, 'rgba(212, 162, 89, 0.28)');
+      glow.addColorStop(1, 'rgba(212, 162, 89, 0)');
+      ctx.fillStyle = glow;
+      ctx.fillRect(0, 0, 460, h);
+
+      if (imgs && imgs[0]) {
+        drawImageContain(ctx, imgs[0], 145, 28, 132, h - 56, 'center');
+      } else {
+        ctx.fillStyle = '#d4a259';
+        ctx.beginPath();
+        ctx.arc(210, h * 0.5, 42, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.fillStyle = 'rgba(212, 162, 89, 0.42)';
+      ctx.fillRect(306, 48, 2, h - 96);
+
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.font = '900 72px system-ui, -apple-system, sans-serif';
+      ctx.fillStyle = '#f8f2e4';
+      ctx.fillText('WARMER SUN', 338, 86);
+      ctx.font = '700 24px system-ui, -apple-system, sans-serif';
+      ctx.fillStyle = '#d4a259';
+      ctx.fillText('W A R M E R S U N . C O M', 342, 140);
+      paintGoldAdRails(ctx, w, h);
+    }),
+  );
+
+  // 3. Future Forge horizontal lockup + BY WARMER SUN
+  const ffLockupTex = trackDisposable(
+    createBrandAdTexture(maxAnisotropy, () => disposed, [ffLockupUrl], (ctx, w, h, imgs) => {
+      ctx.fillStyle = '#13253B';
+      ctx.fillRect(0, 0, w, h);
+      paintAdSheen(ctx, w, h);
+      if (imgs && imgs[0]) {
+        drawImageContain(ctx, imgs[0], 78, 24, 480, h - 48, 'center');
+      } else {
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = '900 54px system-ui, -apple-system, sans-serif';
+        ctx.fillStyle = '#d4a259';
+        ctx.fillText('FUTURE FORGE', 318, h * 0.5);
+      }
+
+      ctx.fillStyle = 'rgba(212, 162, 89, 0.58)';
+      ctx.fillRect(584, 44, 2, h - 88);
+
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.font = '800 30px system-ui, -apple-system, sans-serif';
+      ctx.fillStyle = '#f3ebda';
+      ctx.fillText('BY WARMER SUN', 618, 84);
+      ctx.font = '700 22px system-ui, -apple-system, sans-serif';
+      ctx.fillStyle = '#d4a259';
+      ctx.fillText('WARMERSUN.COM', 618, 126);
+      paintGoldAdRails(ctx, w, h);
+    }),
+  );
+
+  // 4. Future Forge Wordmark
+  const ffWordmarkTex = trackDisposable(
+    createBrandAdTexture(maxAnisotropy, () => disposed, [ffMarkUrl, ffWordmarkUrl], (ctx, w, h, imgs) => {
+      ctx.fillStyle = '#0B1419';
+      ctx.fillRect(0, 0, w, h);
+      paintAdSheen(ctx, w, h);
+      if (imgs && imgs[0]) {
+        drawImageContain(ctx, imgs[0], 116, 28, 128, h - 56, 'center');
+      }
+      if (imgs && imgs[1]) {
+        drawImageContain(ctx, imgs[1], 272, 24, 390, h - 48, 'left');
+      } else {
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.font = '900 58px system-ui, -apple-system, sans-serif';
+        ctx.fillStyle = '#d4a259';
+        ctx.fillText('FUTURE FORGE', 278, h * 0.5);
+      }
+
+      ctx.fillStyle = 'rgba(212, 162, 89, 0.35)';
+      ctx.fillRect(692, 52, 2, h - 104);
+
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.font = '700 22px system-ui, -apple-system, sans-serif';
+      ctx.fillStyle = '#ebe4d1';
+      ctx.fillText('WARMER SUN', 724, 88);
+      ctx.font = '600 18px system-ui, -apple-system, sans-serif';
+      ctx.fillStyle = '#d4a259';
+      ctx.fillText('WARMERSUN.COM', 724, 122);
+      paintGoldAdRails(ctx, w, h);
+    }),
+  );
+
+  const brandAdMats = [
+    makeBrandMat(ffByWarmerSunTex),
+    makeBrandMat(warmerSunTex),
+    makeBrandMat(ffLockupTex),
+    makeBrandMat(ffWordmarkTex),
+  ];
+
   const addDasherWall = (
     length: number,
     cx: number,
@@ -1017,6 +1278,7 @@ export function buildArena(scene: THREE.Scene, renderer: THREE.WebGLRenderer): A
     rotY: number,
     bannerCount: number,
     seedOffset: number,
+    brandSeedOffset: number,
   ) => {
     const wallGrp = new THREE.Group();
     wallGrp.position.set(cx, 0, cz);
@@ -1041,7 +1303,10 @@ export function buildArena(scene: THREE.Scene, renderer: THREE.WebGLRenderer): A
 
     const padW = length / bannerCount;
     for (let i = 0; i < bannerCount; i++) {
-      const mat = bannerMats[(i + seedOffset) % bannerMats.length];
+      const mat =
+        i % 2 === 0
+          ? brandAdMats[(Math.floor(i / 2) + brandSeedOffset) % brandAdMats.length]
+          : bannerMats[(i + seedOffset) % bannerMats.length];
       const banner = new THREE.Mesh(
         trackDisposable(new THREE.PlaneGeometry(padW - 0.18, boardH - 0.2)),
         mat,
@@ -1054,13 +1319,13 @@ export function buildArena(scene: THREE.Scene, renderer: THREE.WebGLRenderer): A
   };
 
   // North wall (-Z), facing +Z inward
-  addDasherWall(floorW, 0, -floorD * 0.5 - boardT * 0.5, 0, 7, 0);
+  addDasherWall(floorW, 0, -floorD * 0.5 - boardT * 0.5, 0, 7, 0, 0);
   // South wall (+Z), facing -Z inward
-  addDasherWall(floorW, 0, floorD * 0.5 + boardT * 0.5, Math.PI, 7, 2);
+  addDasherWall(floorW, 0, floorD * 0.5 + boardT * 0.5, Math.PI, 7, 2, 2);
   // West wall (-X), facing +X inward
-  addDasherWall(floorD, -floorW * 0.5 - boardT * 0.5, 0, Math.PI * 0.5, 5, 1);
+  addDasherWall(floorD, -floorW * 0.5 - boardT * 0.5, 0, Math.PI * 0.5, 5, 1, 1);
   // East wall (+X), facing -X inward
-  addDasherWall(floorD, floorW * 0.5 + boardT * 0.5, 0, -Math.PI * 0.5, 5, 4);
+  addDasherWall(floorD, floorW * 0.5 + boardT * 0.5, 0, -Math.PI * 0.5, 5, 4, 3);
 
   // Corner bumper bollards
   const pillarGeo = trackDisposable(new THREE.CylinderGeometry(0.28, 0.28, boardH + 0.12, 12));
@@ -1826,6 +2091,7 @@ export function buildArena(scene: THREE.Scene, renderer: THREE.WebGLRenderer): A
       overheadRigGrp.visible = visible;
     },
     dispose() {
+      disposed = true;
       scene.remove(arenaGroup);
       crestTex.dispose();
       for (const d of disposables) {

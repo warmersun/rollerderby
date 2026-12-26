@@ -2318,3 +2318,62 @@ body {
     height: 36px;
   }
 }
+
+/* Roster GitHub Open-Source Footer */
+.roster-footer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.quick-drawer .roster-footer {
+  margin-top: 2px;
+  padding-top: 9px;
+}
+
+.roster-github-link {
+  pointer-events: auto;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(15, 23, 42, 0.58);
+  color: rgba(226, 232, 240, 0.9);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-decoration: none;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 140ms ease;
+}
+
+.roster-github-link:hover,
+.roster-github-link:focus-visible {
+  background: rgba(30, 41, 59, 0.88);
+  border-color: rgba(212, 162, 89, 0.55);
+  color: #f8fafc;
+  transform: translateY(-1px);
+  outline: none;
+}
+
+.roster-github-link:focus-visible {
+  box-shadow: 0 0 0 2px rgba(212, 162, 89, 0.45);
+}
+
+.roster-github-icon {
+  flex: 0 0 auto;
+  display: block;
+}
+
+@media (max-height: 760px) {
+  .roster-footer {
+    margin-top: 8px;
+    padding-top: 7px;
+  }
+}

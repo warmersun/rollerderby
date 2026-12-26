@@ -17,6 +17,7 @@ const { DerbyEngine } = await load('rules/derbyEngine');
 const { generateBoutRoster } = await load('data/derbyNames');
 const { signedTrackDelta, TRACK_LENGTH, trackToWorld } = await load('track/geometry');
 const { JamReplayRecorder } = await load('replay/jamReplay');
+const { renderRosterFooterHtml } = await load('ui/hud');
 await server.close();
 
 const noop = () => {};
@@ -383,4 +384,13 @@ test('queryAwayJammerJev uses a Neon catalog model ID and parses gateway systemo
   assert.equal(result.targetLane, 'inside_apex');
   assert.equal(result.maneuver, 'slice_juke');
   assert.equal(result.callOff, false);
+});
+
+test('renderRosterFooterHtml renders the GitHub open-source link and Octocat icon', () => {
+  const html = renderRosterFooterHtml();
+  assert.ok(html.includes('https://github.com/warmersun/rollerderby'));
+  assert.ok(html.includes('target="_blank"'));
+  assert.ok(html.includes('rel="noopener noreferrer"'));
+  assert.ok(html.includes('<svg'));
+  assert.ok(html.includes('free, open source'));
 });

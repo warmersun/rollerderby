@@ -386,11 +386,13 @@ test('queryAwayJammerJev uses a Neon catalog model ID and parses gateway systemo
   assert.equal(result.callOff, false);
 });
 
-test('renderRosterFooterHtml renders the GitHub open-source link and Octocat icon', () => {
+test('renderRosterFooterHtml renders the GitHub open-source link and Warmer Sun Education link', () => {
   const html = renderRosterFooterHtml();
   assert.ok(html.includes('https://github.com/warmersun/rollerderby'));
   assert.ok(html.includes('target="_blank"'));
   assert.ok(html.includes('rel="noopener noreferrer"'));
   assert.ok(html.includes('<svg'));
   assert.ok(html.includes('free, open source'));
+  assert.ok(html.includes('https://warmersun.com'));
+  assert.ok(html.includes('by Warmer Sun Education'));
 });

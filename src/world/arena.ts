@@ -1,10 +1,7 @@
 import * as THREE from 'three';
-import ffByWarmerSunUrl from '../assets/brand/ff-by-warmersun-banner.png';
 import ffLockupUrl from '../assets/brand/ff-lockup-horizontal-banner.png';
 import ffMarkUrl from '../assets/brand/ff-mark-footer.png';
 import ffWordmarkUrl from '../assets/brand/ff-wordmark-banner.png';
-import warmerSunHorizonUrl from '../assets/brand/warmersun-horizon-banner.jpg';
-import warmerSunTextUrl from '../assets/brand/warmersun-text.png';
 import {
   getInnerBoundaryPoints,
   getOuterBoundaryPoints,
@@ -1092,6 +1089,8 @@ export function buildArena(scene: THREE.Scene, renderer: THREE.WebGLRenderer): A
     ['JAM ON!', '2-MINUTE FULL CONTACT', '#064e3b', '#0f172a', '#34d399'],
     ['LEAD JAMMER', 'CALL IT OFF • WIN THE JAM', '#4c1d95', '#0f172a', '#c084fc'],
     ['FLAT TRACK', 'WORLD CHAMPIONSHIP SERIES', '#0c4a6e', '#0f172a', '#22d3ee'],
+    ['POWER JAM', 'TRACK ADVANTAGE • SCORE BIG', '#7f1d1d', '#0f172a', '#facc15'],
+    ['HOLD THE WALL', 'PACK CONTROL • TEAM DEFENSE', '#1e3a5f', '#0f172a', '#38bdf8'],
   ] as const;
 
   const bannerMats = bannerSpecs.map(([t, s, a, b, acc]) => {
@@ -1119,219 +1118,65 @@ export function buildArena(scene: THREE.Scene, renderer: THREE.WebGLRenderer): A
       }),
     );
 
-  // 1. Future Forge by Warmer Sun
-  const ffByWarmerSunTex = trackDisposable(
-    createBrandAdTexture(maxAnisotropy, () => disposed, [ffByWarmerSunUrl], (ctx, w, h, imgs) => {
-      ctx.fillStyle = '#172737';
-      ctx.fillRect(0, 0, w, h);
-      paintAdSheen(ctx, w, h);
-      // Subtle side speed chevrons
-      ctx.save();
-      ctx.strokeStyle = 'rgba(212, 162, 89, 0.26)';
-      ctx.lineWidth = 4;
-      for (const offset of [0, 26]) {
-        ctx.beginPath();
-        ctx.moveTo(46 + offset, 52);
-        ctx.lineTo(74 + offset, h * 0.5);
-        ctx.lineTo(46 + offset, h - 52);
-        ctx.stroke();
-
-        ctx.beginPath();
-        ctx.moveTo(w - 46 - offset, 52);
-        ctx.lineTo(w - 74 - offset, h * 0.5);
-        ctx.lineTo(w - 46 - offset, h - 52);
-        ctx.stroke();
-      }
-      ctx.restore();
-      if (imgs && imgs[0]) {
-        drawImageContain(ctx, imgs[0], 140, 22, w - 280, h - 44, 'center');
-      } else {
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.font = '800 52px system-ui, -apple-system, sans-serif';
-        ctx.fillStyle = '#d4a259';
-        ctx.fillText('FUTURE FORGE', w * 0.5, h * 0.42);
-        ctx.font = '600 26px system-ui, -apple-system, sans-serif';
-        ctx.fillStyle = '#ebe4d1';
-        ctx.fillText('by Warmer Sun', w * 0.5, h * 0.7);
-      }
-      paintGoldAdRails(ctx, w, h);
-    }),
-  );
-
-  // 2. Warmer Sun Hero (full-width orbital sunrise + centered retro wordmark)
-  const warmerSunHeroTex = trackDisposable(
-    createBrandAdTexture(
-      maxAnisotropy,
-      () => disposed,
-      [warmerSunHorizonUrl, warmerSunTextUrl],
-      (ctx, w, h, imgs) => {
-        ctx.fillStyle = '#000000';
-        ctx.fillRect(0, 0, w, h);
-
-        if (imgs && imgs[0]) {
-          // Preserve 960:208 horizon aspect ratio spanning full board width.
-          const nw = imgs[0].naturalWidth || imgs[0].width;
-          const nh = imgs[0].naturalHeight || imgs[0].height;
-          if (nw > 0 && nh > 0) {
-            const dh = (w * nh) / nw;
-            ctx.drawImage(imgs[0], 0, -18, w, dh);
-          }
-        } else {
-          const glow = ctx.createRadialGradient(w * 0.72, h * 0.45, 16, w * 0.72, h * 0.45, 340);
-          glow.addColorStop(0, 'rgba(245, 158, 11, 0.42)');
-          glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
-          ctx.fillStyle = glow;
-          ctx.fillRect(0, 0, w, h);
-        }
-
-        // Smooth bottom vignette into space-black so the wordmark pops cleanly.
-        const botVig = ctx.createLinearGradient(0, 56, 0, h);
-        botVig.addColorStop(0, 'rgba(0, 0, 0, 0)');
-        botVig.addColorStop(0.55, 'rgba(0, 0, 0, 0.52)');
-        botVig.addColorStop(1, 'rgba(0, 0, 0, 0.88)');
-        ctx.fillStyle = botVig;
-        ctx.fillRect(0, 0, w, h);
-
-        if (imgs && imgs[1]) {
-          drawImageContain(ctx, imgs[1], 192, 68, 640, 108, 'center');
-        } else {
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.font = '900 72px system-ui, -apple-system, sans-serif';
-          ctx.fillStyle = '#f59e0b';
-          ctx.fillText('WARMER SUN', w * 0.5, 122);
-        }
-        paintGoldAdRails(ctx, w, h, '#f59e0b');
-      },
-    ),
-  );
-
-  // 3. Warmer Sun Wide (left retro wordmark + blazing sunrise blended on right two-thirds)
-  const warmerSunWideTex = trackDisposable(
-    createBrandAdTexture(
-      maxAnisotropy,
-      () => disposed,
-      [warmerSunHorizonUrl, warmerSunTextUrl],
-      (ctx, w, h, imgs) => {
-        ctx.fillStyle = '#000000';
-        ctx.fillRect(0, 0, w, h);
-
-        if (imgs && imgs[0]) {
-          // Preserve exact 960:208 aspect ratio on the right two-thirds.
-          const nw = imgs[0].naturalWidth || imgs[0].width;
-          const nh = imgs[0].naturalHeight || imgs[0].height;
-          if (nw > 0 && nh > 0) {
-            const dw = 820;
-            const dh = (dw * nh) / nw;
-            ctx.drawImage(imgs[0], 250, (h - dh) * 0.5, dw, dh);
-          }
-        } else {
-          const glow = ctx.createRadialGradient(w * 0.82, h * 0.5, 14, w * 0.82, h * 0.5, 290);
-          glow.addColorStop(0, 'rgba(245, 158, 11, 0.45)');
-          glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
-          ctx.fillStyle = glow;
-          ctx.fillRect(0, 0, w, h);
-        }
-
-        // Soft left fade into solid #000000 so there is zero hard image edge.
-        const leftFade = ctx.createLinearGradient(230, 0, 560, 0);
-        leftFade.addColorStop(0, 'rgba(0, 0, 0, 1)');
-        leftFade.addColorStop(0.32, 'rgba(0, 0, 0, 0.82)');
-        leftFade.addColorStop(1, 'rgba(0, 0, 0, 0)');
-        ctx.fillStyle = leftFade;
-        ctx.fillRect(0, 0, 560, h);
-
-        if (imgs && imgs[1]) {
-          drawImageContain(ctx, imgs[1], 70, 44, 490, 84, 'left');
-        } else {
-          ctx.textAlign = 'left';
-          ctx.textBaseline = 'middle';
-          ctx.font = '900 66px system-ui, -apple-system, sans-serif';
-          ctx.fillStyle = '#f59e0b';
-          ctx.fillText('WARMER SUN', 72, 86);
-        }
-
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        ctx.font = '700 22px system-ui, -apple-system, sans-serif';
-        ctx.fillStyle = '#f59e0b';
-        ctx.fillText('W A R M E R S U N . C O M', 76, 152);
-        paintGoldAdRails(ctx, w, h, '#f59e0b');
-      },
-    ),
-  );
-
-  // 3. Future Forge horizontal lockup + BY WARMER SUN
+  // 1. Future Forge horizontal lockup
   const ffLockupTex = trackDisposable(
     createBrandAdTexture(maxAnisotropy, () => disposed, [ffLockupUrl], (ctx, w, h, imgs) => {
       ctx.fillStyle = '#13253B';
       ctx.fillRect(0, 0, w, h);
       paintAdSheen(ctx, w, h);
+      // Subtle side speed chevrons
+      ctx.save();
+      ctx.strokeStyle = 'rgba(212, 162, 89, 0.28)';
+      ctx.lineWidth = 4;
+      for (const offset of [0, 26]) {
+        ctx.beginPath();
+        ctx.moveTo(56 + offset, 52);
+        ctx.lineTo(84 + offset, h * 0.5);
+        ctx.lineTo(56 + offset, h - 52);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(w - 56 - offset, 52);
+        ctx.lineTo(w - 84 - offset, h * 0.5);
+        ctx.lineTo(w - 56 - offset, h - 52);
+        ctx.stroke();
+      }
+      ctx.restore();
       if (imgs && imgs[0]) {
-        drawImageContain(ctx, imgs[0], 78, 24, 480, h - 48, 'center');
+        drawImageContain(ctx, imgs[0], 160, 22, w - 320, h - 44, 'center');
       } else {
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.font = '900 54px system-ui, -apple-system, sans-serif';
+        ctx.font = '900 58px system-ui, -apple-system, sans-serif';
         ctx.fillStyle = '#d4a259';
-        ctx.fillText('FUTURE FORGE', 318, h * 0.5);
+        ctx.fillText('FUTURE FORGE', w * 0.5, h * 0.5);
       }
-
-      ctx.fillStyle = 'rgba(212, 162, 89, 0.58)';
-      ctx.fillRect(584, 44, 2, h - 88);
-
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      ctx.font = '800 30px system-ui, -apple-system, sans-serif';
-      ctx.fillStyle = '#f3ebda';
-      ctx.fillText('BY WARMER SUN', 618, 84);
-      ctx.font = '700 22px system-ui, -apple-system, sans-serif';
-      ctx.fillStyle = '#d4a259';
-      ctx.fillText('WARMERSUN.COM', 618, 126);
       paintGoldAdRails(ctx, w, h);
     }),
   );
 
-  // 4. Future Forge Wordmark
+  // 2. Future Forge mark + wordmark
   const ffWordmarkTex = trackDisposable(
     createBrandAdTexture(maxAnisotropy, () => disposed, [ffMarkUrl, ffWordmarkUrl], (ctx, w, h, imgs) => {
       ctx.fillStyle = '#0B1419';
       ctx.fillRect(0, 0, w, h);
       paintAdSheen(ctx, w, h);
-      if (imgs && imgs[0]) {
-        drawImageContain(ctx, imgs[0], 116, 28, 128, h - 56, 'center');
-      }
-      if (imgs && imgs[1]) {
-        drawImageContain(ctx, imgs[1], 272, 24, 390, h - 48, 'left');
+      if (imgs && imgs[0] && imgs[1]) {
+        drawImageContain(ctx, imgs[0], 270, 28, 150, h - 56, 'center');
+        drawImageContain(ctx, imgs[1], 452, 24, 302, h - 48, 'left');
       } else {
-        ctx.textAlign = 'left';
+        ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.font = '900 58px system-ui, -apple-system, sans-serif';
+        ctx.font = '900 62px system-ui, -apple-system, sans-serif';
         ctx.fillStyle = '#d4a259';
-        ctx.fillText('FUTURE FORGE', 278, h * 0.5);
+        ctx.fillText('FUTURE FORGE', w * 0.5, h * 0.5);
       }
-
-      ctx.fillStyle = 'rgba(212, 162, 89, 0.35)';
-      ctx.fillRect(692, 52, 2, h - 104);
-
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      ctx.font = '700 22px system-ui, -apple-system, sans-serif';
-      ctx.fillStyle = '#ebe4d1';
-      ctx.fillText('WARMER SUN', 724, 88);
-      ctx.font = '600 18px system-ui, -apple-system, sans-serif';
-      ctx.fillStyle = '#d4a259';
-      ctx.fillText('WARMERSUN.COM', 724, 122);
       paintGoldAdRails(ctx, w, h);
     }),
   );
 
   const brandAdMats = [
-    makeBrandMat(ffByWarmerSunTex),
-    makeBrandMat(warmerSunHeroTex),
     makeBrandMat(ffLockupTex),
-    makeBrandMat(warmerSunWideTex),
     makeBrandMat(ffWordmarkTex),
   ];
 
@@ -1368,8 +1213,8 @@ export function buildArena(scene: THREE.Scene, renderer: THREE.WebGLRenderer): A
     const padW = length / bannerCount;
     for (let i = 0; i < bannerCount; i++) {
       const mat =
-        i % 2 === 0
-          ? brandAdMats[(Math.floor(i / 2) + brandSeedOffset) % brandAdMats.length]
+        i % 3 === 1
+          ? brandAdMats[(Math.floor(i / 3) + brandSeedOffset) % brandAdMats.length]
           : bannerMats[(i + seedOffset) % bannerMats.length];
       const banner = new THREE.Mesh(
         trackDisposable(new THREE.PlaneGeometry(padW - 0.18, boardH - 0.2)),

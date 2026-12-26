@@ -2319,11 +2319,13 @@ body {
   }
 }
 
-/* Roster GitHub Open-Source Footer */
+/* Roster Open-Source & Attribution Footer */
 .roster-footer {
   display: flex;
   align-items: center;
   justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
   margin-top: 12px;
   padding-top: 10px;
   border-top: 1px solid rgba(255, 255, 255, 0.1);
@@ -2334,7 +2336,8 @@ body {
   padding-top: 9px;
 }
 
-.roster-github-link {
+.roster-github-link,
+.roster-footer-link {
   pointer-events: auto;
   cursor: pointer;
   display: inline-flex;
@@ -2354,7 +2357,9 @@ body {
 }
 
 .roster-github-link:hover,
-.roster-github-link:focus-visible {
+.roster-github-link:focus-visible,
+.roster-footer-link:hover,
+.roster-footer-link:focus-visible {
   background: rgba(30, 41, 59, 0.88);
   border-color: rgba(212, 162, 89, 0.55);
   color: #f8fafc;
@@ -2362,13 +2367,19 @@ body {
   outline: none;
 }
 
-.roster-github-link:focus-visible {
+.roster-github-link:focus-visible,
+.roster-footer-link:focus-visible {
   box-shadow: 0 0 0 2px rgba(212, 162, 89, 0.45);
 }
 
-.roster-github-icon {
+.roster-github-icon,
+.roster-footer-icon {
   flex: 0 0 auto;
   display: block;
+}
+
+.roster-sun-icon {
+  color: #f59e0b;
 }
 
 @media (max-height: 760px) {

@@ -3,6 +3,7 @@ import {
   TRACK_CONSTANTS,
   TRACK_LENGTH,
   getPenaltyBoxSeats,
+  getPenaltyBoxSitPosition,
   getTrackTangent,
   signedTrackDelta,
   trackToWorld,
@@ -355,7 +356,7 @@ export class DerbyEngine {
 
     if (sk.inBox && !sk.boxQueued) {
       const seat = seats.find((st) => st.index === sk.boxSeatIndex) ?? seats[0];
-      sk.position.copy(seat.position);
+      sk.position.copy(getPenaltyBoxSitPosition(seat));
       sk.yaw = seat.yaw;
       sk.pose = 'box';
       if (sk.boxServedStart < 0) {
@@ -749,7 +750,7 @@ export class DerbyEngine {
       sk.boxServedStart = -1;
       const seat = seats.find((st) => st.index === seatIdx);
       if (seat) {
-        sk.position.copy(seat.position);
+        sk.position.copy(getPenaltyBoxSitPosition(seat));
         sk.yaw = seat.yaw;
       }
       sk.pose = 'box';

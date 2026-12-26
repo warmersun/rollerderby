@@ -3,6 +3,7 @@ import {
   PENALTY_BOX_ZONE,
   TRACK_CONSTANTS,
   getPenaltyBoxSeats,
+  getPenaltyBoxSitPosition,
   getTrackOutwardNormal,
   getTrackTangent,
   isInsidePenaltyBoxZone,
@@ -601,7 +602,7 @@ export class PlayerController {
         user.rig.setWheelSpeed(speed);
         user.rig.updateAnimation(user.pose, safeDt, Math.min(1.4, speed / CRUISE_SPEED));
       } else {
-        user.position.lerp(seat.position, 1 - Math.exp(-10 * safeDt));
+        user.position.lerp(getPenaltyBoxSitPosition(seat), 1 - Math.exp(-10 * safeDt));
         user.position.y = 0;
         user.velocity.set(0, 0, 0);
         user.yaw += normalizeAngleDiff(seat.yaw, user.yaw) * (1 - Math.exp(-10 * safeDt));

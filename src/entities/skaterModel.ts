@@ -757,7 +757,7 @@ function buildHumanFrame(opts: {
     const kneePad = createKneePad(kneeMat, padFoamMat, shadowify);
     if (opts.isPlayer) {
       thigh.scale.set(1.16, 1, 1.21);
-      shortsLeg.scale.set(1.19, 1.45, 1.26);
+      shortsLeg.scale.set(1.19, 1.12, 1.26);
       kneePad.scale.set(1.18, 1.12, 1.14);
     }
     kneePivot.add(kneePad);
@@ -1372,6 +1372,7 @@ export function createSkaterRig(identity: SkaterIdentity, palette: TeamPalette):
     // Reset baseline targets
     let pelvisX = 0;
     let pelvisY = floorLockedPelvisY(-0.14, 0.24);
+    let pelvisZ = 0;
     let bodyRotZ = 0;
     let torsoX = 0.12;
     let torsoY = 0;
@@ -1603,24 +1604,25 @@ export function createSkaterRig(identity: SkaterIdentity, palette: TeamPalette):
       }
 
       case 'box': {
-        // Seated posture on the Penalty Box bench!
-        pelvisY = 0.53;
-        torsoX = 0.08;
-        headX = 0.06;
-        lHipX = -1.48;
-        rHipX = -1.48;
-        lHipZ = 0.06;
-        rHipZ = -0.06;
-        lKneeX = 1.48;
-        rKneeX = 1.48;
-        lAnkleX = 0;
-        rAnkleX = 0;
-        lArmX = -0.25;
-        rArmX = -0.25;
-        lArmZ = 0.22;
-        rArmZ = -0.22;
-        lElbowX = -1.15;
-        rElbowX = -1.15;
+        // Sit back onto the chair: the old squat left the skates in front of the seat.
+        pelvisY = isPlayer ? 0.49 : 0.50;
+        pelvisZ = -0.04;
+        torsoX = 0.04;
+        headX = 0.02;
+        lHipX = -1.52;
+        rHipX = -1.52;
+        lHipZ = 0.08;
+        rHipZ = -0.08;
+        lKneeX = 1.58;
+        rKneeX = 1.58;
+        lAnkleX = -0.06;
+        rAnkleX = -0.06;
+        lArmX = -0.18;
+        rArmX = -0.18;
+        lArmZ = 0.28;
+        rArmZ = -0.28;
+        lElbowX = -1.05;
+        rElbowX = -1.05;
         break;
       }
     }
@@ -1638,6 +1640,7 @@ export function createSkaterRig(identity: SkaterIdentity, palette: TeamPalette):
 
     frame.pelvis.position.x = lerp(frame.pelvis.position.x, pelvisX);
     frame.pelvis.position.y = lerp(frame.pelvis.position.y, pelvisY);
+    frame.pelvis.position.z = lerp(frame.pelvis.position.z, pelvisZ);
 
     // Smooth banking into turns / lateral cuts + head counter-roll so gaze stays level!
     const nextLean = lerp(frame.rigBody.rotation.z, targetTurnLean);

@@ -1204,7 +1204,7 @@ export class RollerDerbyGame {
       this.sound.setSkateSpeed(speed);
 
       const phase = this.penaltyDefensePhase(activeUser);
-      if (phase === 'reporting' || phase === 'seated') {
+      if (phase === 'reporting' || phase === 'seated' || phase === 'handoff') {
         this.cameraRig.followToBox(dt, activeUser.position);
       } else if (phase) {
         const focusS = this.engine.packValid ? this.engine.packS

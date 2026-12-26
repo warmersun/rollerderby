@@ -389,6 +389,11 @@ export function getPenaltyBoxSeats(team?: TeamSide): PenaltyBoxSeat[] {
   return team ? seats.filter((seat) => seat.team === team) : seats;
 }
 
+/** Sit back onto the chair cushion. Seat yaw faces +Z, so the chair back is -Z. */
+export function getPenaltyBoxSitPosition(seat: PenaltyBoxSeat): THREE.Vector3 {
+  return new THREE.Vector3(seat.position.x, 0, seat.position.z - 0.24);
+}
+
 
 /** Penalty box footprint (outside the top straightaway, -Z). Active skaters must not skate into it. */
 export const PENALTY_BOX_ZONE = { minX: -4.4, maxX: 4.4, maxZ: -8.8 } as const;

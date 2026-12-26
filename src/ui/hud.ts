@@ -1443,7 +1443,7 @@ export class HudController {
     const pills: string[] = [];
     const phase = snapshot.penaltyDefensePhase;
     const formationsOnly = phase !== null;
-    const showHandoff = phase === 'seated' || phase === 'handoff';
+    const showHandoff = formationsOnly;
     const showJammerReturn = snapshot.mode === 'playing' && snapshot.jammerReturnNotice && !showHandoff;
     this.defenseHandoffEl.classList.toggle('hidden', !showHandoff);
     this.jammerReturnEl.classList.toggle('hidden', !showJammerReturn);

@@ -14,6 +14,7 @@ import {
 } from '../entities/playerController';
 import {
   getPenaltyBoxSeats,
+  getPenaltyBoxSitPosition,
   getTrackOutwardNormal,
   getTrackTangent,
   signedTrackDelta,
@@ -1492,7 +1493,7 @@ export class SkaterAiController {
           this.steerTo(sk, seat.position, 8.8, safeDt);
           sk.pose = 'sprint';
         } else {
-          sk.position.lerp(seat.position, 1 - Math.exp(-9 * safeDt));
+          sk.position.lerp(getPenaltyBoxSitPosition(seat), 1 - Math.exp(-9 * safeDt));
           sk.position.y = 0;
           sk.velocity.set(0, 0, 0);
           sk.yaw += normalizeAngleDiff(seat.yaw, sk.yaw) * (1 - Math.exp(-8 * safeDt));

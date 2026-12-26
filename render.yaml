@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: flat-track-roller-derby
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: CLERK_PLAN_SLUG
+        value: pro
+      - key: CLERK_MONTHLY_PRICE_LABEL
+        value: $5/month
+      - key: CLERK_PUBLISHABLE_KEY
+        sync: false
+      - key: CLERK_SECRET_KEY
+        sync: false
+      - key: TYPESAFE_API_KEY
+        sync: false

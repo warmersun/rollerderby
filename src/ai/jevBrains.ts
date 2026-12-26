@@ -1,7 +1,19 @@
 import type { PenaltyType } from '../types';
 
 export const JEV_MODEL = 'jev-latest';
-export const DEFAULT_JEV_ENDPOINT = './api/typesafe/systemone';
+export const DEFAULT_JEV_ENDPOINT = '/api/typesafe/systemone';
+
+type JevAuthTokenProvider = () => Promise<string | null>;
+
+let jevAuthTokenProvider: JevAuthTokenProvider | null = null;
+
+/**
+ * Registers an optional async token provider used for authenticated proxy calls
+ * when no explicit `opts.apiKey` is supplied. Keeps this module free of auth SDK imports.
+ */
+export function setJevAuthTokenProvider(fn: JevAuthTokenProvider | null): void {
+  jevAuthTokenProvider = fn;
+}
 
 /**
  * Thresholds for mapping calibrated Jev judgments to concrete roller derby actions.
@@ -557,17 +569,25 @@ async function postSystemOne(
 ): Promise<{ model: string; answers: Record<string, unknown>; inputTokens: number; latencyMs: number }> {
   const endpoint = opts?.endpoint ?? DEFAULT_JEV_ENDPOINT;
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (opts?.apiKey) {
-    headers.Authorization = `Bearer ${opts.apiKey}`;
-  }
-
-  const startedAt = performance.now();
-  const response = await fetch(endpoint, {
+  const fetchInit: RequestInit = {
     method: 'POST',
     headers,
     body: JSON.stringify(payload),
     signal: opts?.signal,
-  });
+  };
+
+  if (opts?.apiKey) {
+    headers.Authorization = `Bearer ${opts.apiKey}`;
+  } else if (jevAuthTokenProvider) {
+    fetchInit.credentials = 'include';
+    const token = await jevAuthTokenProvider();
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+  }
+
+  const startedAt = performance.now();
+  const response = await fetch(endpoint, fetchInit);
   const latencyMs = Math.round(performance.now() - startedAt);
 
   if (!response.ok) {

@@ -1,4 +1,8 @@
 node_modules/
 dist/
+dist-server/
 .herenow/
+.clerk/
 .env
+.env.local
+.env.*.local

@@ -3,6 +3,8 @@ import ffByWarmerSunUrl from '../assets/brand/ff-by-warmersun-banner.png';
 import ffLockupUrl from '../assets/brand/ff-lockup-horizontal-banner.png';
 import ffMarkUrl from '../assets/brand/ff-mark-footer.png';
 import ffWordmarkUrl from '../assets/brand/ff-wordmark-banner.png';
+import warmerSunHorizonUrl from '../assets/brand/warmersun-horizon-banner.jpg';
+import warmerSunTextUrl from '../assets/brand/warmersun-text.png';
 import {
   getInnerBoundaryPoints,
   getOuterBoundaryPoints,
@@ -491,8 +493,8 @@ function loadBrandImage(url: string): Promise<HTMLImageElement> {
   });
 }
 
-function paintGoldAdRails(ctx: CanvasRenderingContext2D, w: number, h: number): void {
-  ctx.fillStyle = '#d4a259';
+function paintGoldAdRails(ctx: CanvasRenderingContext2D, w: number, h: number, color = '#d4a259'): void {
+  ctx.fillStyle = color;
   ctx.fillRect(0, 0, w, 7);
   ctx.fillRect(0, h - 7, w, 7);
   ctx.fillStyle = 'rgba(255, 244, 214, 0.25)';
@@ -1086,12 +1088,10 @@ export function buildArena(scene: THREE.Scene, renderer: THREE.WebGLRenderer): A
   );
 
   const bannerSpecs = [
-    ['FLAT TRACK', 'WORLD CHAMPIONSHIP SERIES', '#0c4a6e', '#0f172a', '#22d3ee'],
     ['STAR PASS', 'SPEED • AGILITY • GRIT', '#881337', '#1e1b4b', '#fb7185'],
-    ['APEX CLUB', 'FLY THE INNER TURN', '#1e293b', '#312e81', '#facc15'],
     ['JAM ON!', '2-MINUTE FULL CONTACT', '#064e3b', '#0f172a', '#34d399'],
     ['LEAD JAMMER', 'CALL IT OFF • WIN THE JAM', '#4c1d95', '#0f172a', '#c084fc'],
-    ['QUAD FURY', 'PRECISION DERBY GEAR', '#7c2d12', '#1c1917', '#fb923c'],
+    ['FLAT TRACK', 'WORLD CHAMPIONSHIP SERIES', '#0c4a6e', '#0f172a', '#22d3ee'],
   ] as const;
 
   const bannerMats = bannerSpecs.map(([t, s, a, b, acc]) => {
@@ -1159,44 +1159,107 @@ export function buildArena(scene: THREE.Scene, renderer: THREE.WebGLRenderer): A
     }),
   );
 
-  // 2. Warmer Sun
-  const warmerSunTex = trackDisposable(
-    createBrandAdTexture(maxAnisotropy, () => disposed, [ffMarkUrl], (ctx, w, h, imgs) => {
-      const bgGrad = ctx.createLinearGradient(0, 0, w, 0);
-      bgGrad.addColorStop(0, '#182838');
-      bgGrad.addColorStop(1, '#223449');
-      ctx.fillStyle = bgGrad;
-      ctx.fillRect(0, 0, w, h);
-      paintAdSheen(ctx, w, h);
-      // Warm amber radial glow behind the mark
-      const glow = ctx.createRadialGradient(210, h * 0.5, 12, 210, h * 0.5, 185);
-      glow.addColorStop(0, 'rgba(212, 162, 89, 0.28)');
-      glow.addColorStop(1, 'rgba(212, 162, 89, 0)');
-      ctx.fillStyle = glow;
-      ctx.fillRect(0, 0, 460, h);
+  // 2. Warmer Sun Hero (full-width orbital sunrise + centered retro wordmark)
+  const warmerSunHeroTex = trackDisposable(
+    createBrandAdTexture(
+      maxAnisotropy,
+      () => disposed,
+      [warmerSunHorizonUrl, warmerSunTextUrl],
+      (ctx, w, h, imgs) => {
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(0, 0, w, h);
 
-      if (imgs && imgs[0]) {
-        drawImageContain(ctx, imgs[0], 145, 28, 132, h - 56, 'center');
-      } else {
-        ctx.fillStyle = '#d4a259';
-        ctx.beginPath();
-        ctx.arc(210, h * 0.5, 42, 0, Math.PI * 2);
-        ctx.fill();
-      }
+        if (imgs && imgs[0]) {
+          // Preserve 960:208 horizon aspect ratio spanning full board width.
+          const nw = imgs[0].naturalWidth || imgs[0].width;
+          const nh = imgs[0].naturalHeight || imgs[0].height;
+          if (nw > 0 && nh > 0) {
+            const dh = (w * nh) / nw;
+            ctx.drawImage(imgs[0], 0, -18, w, dh);
+          }
+        } else {
+          const glow = ctx.createRadialGradient(w * 0.72, h * 0.45, 16, w * 0.72, h * 0.45, 340);
+          glow.addColorStop(0, 'rgba(245, 158, 11, 0.42)');
+          glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+          ctx.fillStyle = glow;
+          ctx.fillRect(0, 0, w, h);
+        }
 
-      ctx.fillStyle = 'rgba(212, 162, 89, 0.42)';
-      ctx.fillRect(306, 48, 2, h - 96);
+        // Smooth bottom vignette into space-black so the wordmark pops cleanly.
+        const botVig = ctx.createLinearGradient(0, 56, 0, h);
+        botVig.addColorStop(0, 'rgba(0, 0, 0, 0)');
+        botVig.addColorStop(0.55, 'rgba(0, 0, 0, 0.52)');
+        botVig.addColorStop(1, 'rgba(0, 0, 0, 0.88)');
+        ctx.fillStyle = botVig;
+        ctx.fillRect(0, 0, w, h);
 
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      ctx.font = '900 72px system-ui, -apple-system, sans-serif';
-      ctx.fillStyle = '#f8f2e4';
-      ctx.fillText('WARMER SUN', 338, 86);
-      ctx.font = '700 24px system-ui, -apple-system, sans-serif';
-      ctx.fillStyle = '#d4a259';
-      ctx.fillText('W A R M E R S U N . C O M', 342, 140);
-      paintGoldAdRails(ctx, w, h);
-    }),
+        if (imgs && imgs[1]) {
+          drawImageContain(ctx, imgs[1], 192, 68, 640, 108, 'center');
+        } else {
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.font = '900 72px system-ui, -apple-system, sans-serif';
+          ctx.fillStyle = '#f59e0b';
+          ctx.fillText('WARMER SUN', w * 0.5, 122);
+        }
+        paintGoldAdRails(ctx, w, h, '#f59e0b');
+      },
+    ),
+  );
+
+  // 3. Warmer Sun Wide (left retro wordmark + blazing sunrise blended on right two-thirds)
+  const warmerSunWideTex = trackDisposable(
+    createBrandAdTexture(
+      maxAnisotropy,
+      () => disposed,
+      [warmerSunHorizonUrl, warmerSunTextUrl],
+      (ctx, w, h, imgs) => {
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(0, 0, w, h);
+
+        if (imgs && imgs[0]) {
+          // Preserve exact 960:208 aspect ratio on the right two-thirds.
+          const nw = imgs[0].naturalWidth || imgs[0].width;
+          const nh = imgs[0].naturalHeight || imgs[0].height;
+          if (nw > 0 && nh > 0) {
+            const dw = 820;
+            const dh = (dw * nh) / nw;
+            ctx.drawImage(imgs[0], 250, (h - dh) * 0.5, dw, dh);
+          }
+        } else {
+          const glow = ctx.createRadialGradient(w * 0.82, h * 0.5, 14, w * 0.82, h * 0.5, 290);
+          glow.addColorStop(0, 'rgba(245, 158, 11, 0.45)');
+          glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+          ctx.fillStyle = glow;
+          ctx.fillRect(0, 0, w, h);
+        }
+
+        // Soft left fade into solid #000000 so there is zero hard image edge.
+        const leftFade = ctx.createLinearGradient(230, 0, 560, 0);
+        leftFade.addColorStop(0, 'rgba(0, 0, 0, 1)');
+        leftFade.addColorStop(0.32, 'rgba(0, 0, 0, 0.82)');
+        leftFade.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = leftFade;
+        ctx.fillRect(0, 0, 560, h);
+
+        if (imgs && imgs[1]) {
+          drawImageContain(ctx, imgs[1], 70, 44, 490, 84, 'left');
+        } else {
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.font = '900 66px system-ui, -apple-system, sans-serif';
+          ctx.fillStyle = '#f59e0b';
+          ctx.fillText('WARMER SUN', 72, 86);
+        }
+
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.font = '700 22px system-ui, -apple-system, sans-serif';
+        ctx.fillStyle = '#f59e0b';
+        ctx.fillText('W A R M E R S U N . C O M', 76, 152);
+        paintGoldAdRails(ctx, w, h, '#f59e0b');
+      },
+    ),
   );
 
   // 3. Future Forge horizontal lockup + BY WARMER SUN
@@ -1266,8 +1329,9 @@ export function buildArena(scene: THREE.Scene, renderer: THREE.WebGLRenderer): A
 
   const brandAdMats = [
     makeBrandMat(ffByWarmerSunTex),
-    makeBrandMat(warmerSunTex),
+    makeBrandMat(warmerSunHeroTex),
     makeBrandMat(ffLockupTex),
+    makeBrandMat(warmerSunWideTex),
     makeBrandMat(ffWordmarkTex),
   ];
 

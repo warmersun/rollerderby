@@ -1,6 +1,6 @@
 import type { PenaltyType } from '../types';
 
-export const JEV_MODEL = 'jev-latest';
+export const JEV_MODEL = 'typesafeai-jev-1-16-0';
 export const DEFAULT_JEV_ENDPOINT = './api/typesafe/systemone';
 
 /**

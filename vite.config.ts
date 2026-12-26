@@ -2,19 +2,23 @@ import { defineConfig, loadEnv } from 'vite';
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
-  const typesafeApiKey =
-    process.env.ROLLERDERBY_TYPESAFE_API_KEY ||
-    process.env.TYPESAFE_API_KEY ||
-    env.ROLLERDERBY_TYPESAFE_API_KEY ||
-    env.TYPESAFE_API_KEY;
+  const gatewayBaseUrl = (
+    process.env.NEON_AI_GATEWAY_BASE_URL ||
+    env.NEON_AI_GATEWAY_BASE_URL ||
+    ''
+  ).replace(/\/+$/, '');
+  const gatewayToken =
+    process.env.NEON_AI_GATEWAY_TOKEN ||
+    env.NEON_AI_GATEWAY_TOKEN ||
+    '';
 
-  const typesafeProxy = {
+  const neonGatewayProxy = {
     '/api/typesafe/systemone': {
-      target: 'https://api.typesafe.ai',
+      target: gatewayBaseUrl,
       changeOrigin: true,
-      rewrite: () => '/v1/systemone',
-      headers: typesafeApiKey
-        ? { Authorization: `Bearer ${typesafeApiKey}` }
+      rewrite: () => '/typesafe/v1/systemone',
+      headers: gatewayToken
+        ? { Authorization: `Bearer ${gatewayToken}` }
         : {},
     },
   };
@@ -27,10 +31,10 @@ export default defineConfig(({ mode }) => {
       sourcemap: false,
     },
     server: {
-      proxy: typesafeProxy,
+      proxy: gatewayBaseUrl ? neonGatewayProxy : undefined,
     },
     preview: {
-      proxy: typesafeProxy,
+      proxy: gatewayBaseUrl ? neonGatewayProxy : undefined,
     },
   };
 });

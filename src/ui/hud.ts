@@ -300,7 +300,7 @@ export class HudController {
   private readonly radarCamChipEl: HTMLDivElement;
   private readonly radar: RadarRenderer;
 
-  // TypeSafe Jev AI status panel
+  // Neon Jev AI status panel
   private readonly jevJammerRowEl: HTMLDivElement;
   private readonly jevJammerDotEl: HTMLSpanElement;
   private readonly jevJammerLabelEl: HTMLSpanElement;
@@ -584,7 +584,7 @@ export class HudController {
       </div>
       <div class="radar-cam-chip glass-panel" data-radar="cam">Chase Cam · R Recenter</div>
       <div class="jev-panel glass-panel">
-        <div class="jev-header">TYPESAFE JEV AI</div>
+        <div class="jev-header">JEV AI · NEON</div>
         <div class="jev-row" data-jev-row="jammer">
           <span class="jev-dot idle" data-jev-dot="jammer"></span>
           <span class="jev-role">Away Jammer</span>
@@ -1594,7 +1594,7 @@ export class HudController {
       time: this.animTime,
     });
 
-    // TypeSafe Jev AI status rows
+    // Neon Jev AI status rows
     if (snapshot.jev) {
       this.updateJevRow(
         this.jevJammerRowEl,
@@ -1747,7 +1747,7 @@ export class HudController {
         ? `${Math.round(agent.latencyMs)}ms`
         : '';
     rowEl.title = isErr
-      ? agent.lastError || agent.label || 'TypeSafe Jev API error'
+      ? agent.lastError || agent.label || 'Neon Jev AI API error'
       : agent.label || '';
   }
 

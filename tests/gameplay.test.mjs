@@ -12,7 +12,7 @@ const server = await createServer({
 const load = (path) => server.ssrLoadModule(`/src/${path}.ts`);
 const { PlayerController, resolveSkaterCollisions } = await load('entities/playerController');
 const { SkaterAiController } = await load('ai/skaterAi');
-const { decideRefereeFromJev, fallbackRefereeDecision } = await load('ai/jevBrains');
+const { decideRefereeFromJev, fallbackRefereeDecision, JEV_MODEL, queryAwayJammerJev } = await load('ai/jevBrains');
 const { DerbyEngine } = await load('rules/derbyEngine');
 const { generateBoutRoster } = await load('data/derbyNames');
 const { signedTrackDelta, TRACK_LENGTH, trackToWorld } = await load('track/geometry');
@@ -287,4 +287,100 @@ test('jam replay interpolates recorded skater positions', () => {
   assert.ok(Math.abs(mid.skaters[0].x - 5) < 1e-6);
   assert.ok(Math.abs(mid.skaters[0].z - 2) < 1e-6);
   assert.equal(mid.jamClock, 119.5);
+});
+
+test('queryAwayJammerJev uses a Neon catalog model ID and parses gateway systemone response', async (t) => {
+  assert.notEqual(JEV_MODEL, 'jev-latest');
+  assert.match(JEV_MODEL, /^(typesafeai-jev-|openjev-)/);
+
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  const captured = [];
+  globalThis.fetch = async (url, init) => {
+    captured.push({ url, init });
+    return new Response(
+      JSON.stringify({
+        model: 'jev-1.16.0',
+        answers: {
+          best_lane: {
+            type: 'choice',
+            choice: 'inside_apex',
+            confidence: 0.85,
+            probabilities: { inside_apex: 0.85, middle_seam: 0.05, outside_rail: 0.1 },
+          },
+          wall_pressure: {
+            type: 'score',
+            score: 2.0,
+            confidence: 0.9,
+            legend: { '0': 'Open', '1': 'Approaching', '2': 'Engaged', '3': 'Trapped' },
+            probabilities: { '0': 0.0, '1': 0.1, '2': 0.8, '3': 0.1 },
+          },
+          evasion_maneuver: {
+            type: 'choice',
+            choice: 'slice_juke',
+            confidence: 0.78,
+            probabilities: { sprint_straight: 0.1, slice_juke: 0.78, mohawk_spin: 0.1, apex_jump: 0.02 },
+          },
+          should_call_off: {
+            type: 'noul',
+            noul: 0.2,
+          },
+        },
+        usage: { input_tokens: 356, output_tokens: 63 },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  };
+
+  const state = {
+    jam_situation: {
+      jam_clock_sec: 45,
+      away_total_score: 12,
+      home_total_score: 10,
+      away_jam_points: 2,
+      home_jam_points: 0,
+      score_diff_away_minus_home: 2,
+      away_is_lead: true,
+      home_jammer_in_box: false,
+      initial_pass_done: true,
+    },
+    jammer_status: {
+      track_s_m: 15,
+      lateral_m: -0.5,
+      in_turn: true,
+      in_apex_zone: false,
+      stamina_pct: 80,
+      speed_mps: 6.5,
+      juke_ready: true,
+      spin_ready: true,
+      jump_ready: true,
+    },
+    pack_ahead: {
+      home_formation: 'wall',
+      blocked_ahead: true,
+      nearest_blocker_distance_m: 1.8,
+      distance_to_pack_front_m: 4.5,
+      lane_clearances_m: {
+        inside_apex: 1.4,
+        middle_seam: 0.7,
+        outside_rail: 1.1,
+      },
+    },
+  };
+
+  const result = await queryAwayJammerJev(state);
+
+  assert.equal(captured.length, 1);
+  assert.equal(captured[0].url, './api/typesafe/systemone');
+  assert.equal(captured[0].init.method, 'POST');
+  const sentBody = JSON.parse(captured[0].init.body);
+  assert.equal(sentBody.model, JEV_MODEL);
+  assert.deepEqual(sentBody.state, state);
+  assert.ok(sentBody.questions && typeof sentBody.questions === 'object');
+  assert.equal(result.model, 'jev-1.16.0');
+  assert.equal(result.inputTokens, 356);
+  assert.equal(result.targetLane, 'inside_apex');
+  assert.equal(result.maneuver, 'slice_juke');
+  assert.equal(result.callOff, false);
 });
